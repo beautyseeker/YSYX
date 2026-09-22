@@ -13,5 +13,7 @@
 !init.sh
 !/Misc/**
 /yosys-sta
-/fceux-am
+!/fceux-am/**
+/fceux-am/build/
+/fceux-am/nes/
 /nvboard

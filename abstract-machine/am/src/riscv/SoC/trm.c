@@ -105,6 +105,9 @@ static void print_vendor_info() {
 
 /* 链接到 PSRAM；由 _sram_loader 装入 .text/.data 之后进入 */
 void _trm_init() {
+  for (char *p = _bss; p < _ebss; p++) {
+    *p = 0;
+  }
   print_vendor_info();
   int ret = main(mainargs);
   halt(ret);
