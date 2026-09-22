@@ -15,6 +15,8 @@ extern char _heap_start[], _heap_end[], _etext[], _text_start[], _text_lma[];
 extern char _sram_loader_start[], _sram_loader_end[], _sram_loader_lma[];
 
 void gpio_init(void);
+uint32_t hex2dec_seg_val(uint32_t hex);
+void gpio_write(GPIO_OFFSET_T reg, uint32_t val);
 void uart_init(void);
 void _trm_init(void);
 void _sram_loader(void);
@@ -95,6 +97,7 @@ static void print_vendor_info() {
     vendorid[i] = (mvendorid_val >> ((sizeof(vendorid)-i-1) * 8)) & 0xFF;
   }
 
+  gpio_write(GPIO_SEGS, hex2dec_seg_val(marchid_val));
   printf("--------------------------------\n");
   printf("vendorid: %s  marchid: %d\n", vendorid, marchid_val);
   printf("--------------------------------\n");

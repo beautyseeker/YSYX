@@ -1,16 +1,6 @@
-AM_SRCS := riscv/SoC/start.S \
-           riscv/SoC/trm.c \
-           riscv/SoC/ioe.c \
-           riscv/SoC/timer.c \
-           riscv/SoC/input.c \
-           riscv/SoC/cte.c \
-           riscv/SoC/trap.S \
-           riscv/SoC/uart.c \
-           riscv/SoC/gpio.c \
-           riscv/SoC/spi.c \
-           riscv/SoC/mem-test.c \
-           riscv/SoC/vme.c \
-           riscv/SoC/mpe.c \
+AM_SRCS := $(patsubst $(AM_HOME)/am/src/%,%,\
+             $(wildcard $(AM_HOME)/am/src/riscv/SoC/*.c \
+                        $(AM_HOME)/am/src/riscv/SoC/*.S))
 
 CFLAGS    += -fdata-sections -ffunction-sections -O2
 LDSCRIPTS += $(AM_HOME)/scripts/SoC.ld

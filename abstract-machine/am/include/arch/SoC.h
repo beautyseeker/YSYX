@@ -30,6 +30,9 @@ typedef enum {
     PS2_UNDEF = 0xc,
 } PS2_OFFSET_T;
 
+#define VGA_FB_BASE 0x21000000
+#define VGA_FB_SIZE (2 << 20)
+
 #define PSRAM_BASE 0x80000000
 #define PSRAM_SIZE (1 << 22) // 4MB
 
