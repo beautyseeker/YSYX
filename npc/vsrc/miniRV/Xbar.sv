@@ -9,7 +9,8 @@ module Xbar #(parameter XLEN = 32) (
 );
 
     localparam PMEM_BASE = 32'h8000_0000;
-    localparam PMEM_SIZE = 32'h0040_0000;
+    // 与 NEMU CONFIG_MSIZE、AM riscv/npc 的堆上界一致
+    localparam PMEM_SIZE = 32'h0800_0000;
     localparam UART_BASE = 32'h1000_0000;
 
     logic ar_ram, ar_uart, ar_err;

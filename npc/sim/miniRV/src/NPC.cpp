@@ -1,11 +1,11 @@
 #include "Simlator.hpp"
 #include "npc.h"
 #include "isa.h"
-#include "nvboard.h"
-#include "VysyxSoCFull.h"
+#include "platform.h"
 #include <cstring>
 #include <cstdlib>
 #include <csignal>
+#include <unistd.h>
 
 // 推进时钟期间收到信号只置标志，由 execute 在两拍之间收尾，避免在 eval 中途读计数器
 static volatile sig_atomic_t sim_signal = 0;
@@ -21,7 +21,51 @@ static void sim_signal_handler(int sig) {
 }
 
 static void sim_atexit_report() {
-    if (Simlator::instance) Simlator::instance->perf_report();
+    if (Simlator::instance) {
+        Simlator::instance->perf_report();
+        Simlator::instance->close_wave();
+    }
+}
+
+void Simlator::perf_report() {
+    if (finalized) return;
+    finalized = true;
+#ifdef CONFIG_PERF
+    const char *path = std::getenv("PERF_FILE");
+    FILE *fp = (path && path[0]) ? fopen(path, "w+") : nullptr;
+    if (fp == nullptr) {
+        top->final();
+        return;
+    }
+    // $display 直接写 stdout，final 期间把 fd 1 指向文件，结束后再回显到终端
+    fflush(stdout);
+    int saved = dup(STDOUT_FILENO);
+    dup2(fileno(fp), STDOUT_FILENO);
+    top->final();
+    fflush(stdout);
+    dup2(saved, STDOUT_FILENO);
+    close(saved);
+
+    rewind(fp);
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) fwrite(buf, 1, n, stdout);
+    fclose(fp);
+    printf("perf report saved to %s\n", path);
+#else
+    top->final();
+#endif
+}
+
+void Simlator::close_wave() {
+    IFDEF(CONFIG_WAVE, {
+        if (tfp) {
+            tfp->close();
+            delete tfp;
+            tfp = nullptr;
+            printf("waveform saved to %s\n", config->vcd_path.c_str());
+        }
+    });
 }
 
 #ifdef CONFIG_RVE
@@ -38,9 +82,6 @@ const char *rv32_reg_name[] = {
 };
 #endif
 
-
-void nvboard_bind_all_pins(TOP_NAME* top);
-
 Simlator* Simlator::instance = nullptr;
 
 Simlator::Simlator(DutTop* NPC) :
@@ -56,24 +97,18 @@ Simlator::Simlator(DutTop* NPC) :
         Verilated::traceEverOn(true);
         tfp = new VerilatedVcdC;
         top->trace(tfp, 99);
-        config->vcd_path = std::getenv("VCD_FILE") ?
-            std::getenv("VCD_FILE") : std::string(get_img_name()) + "waveform.vcd";
+        config->vcd_path = std::getenv("VCD_FILE") ? std::getenv("VCD_FILE") : "waveform.vcd";
         tfp->open(config->vcd_path.c_str());
     });
     instance = this;
 }
 
 Simlator::~Simlator() {
+    close_wave();
     delete statistic;
     delete config;
     delete dut_data;
     delete npc_state;
-    IFDEF(CONFIG_WAVE, {
-        if (tfp) {
-            tfp->close();
-            delete tfp;
-        }
-    });
     IFDEF(CONFIG_ITRACE, delete itracer);
     instance = nullptr;
 }
@@ -84,7 +119,7 @@ void Simlator::clock_tick(uint64_t n) {
         IFDEF(CONFIG_WAVE, if (tfp) tfp->dump(statistic->sim_tick));
         statistic->sim_tick++;
         top->clock = 0; top->eval();
-        nvboard_update();
+        platform_tick();
         IFDEF(CONFIG_WAVE, if (tfp) tfp->dump(statistic->sim_tick));
         statistic->sim_tick++;
     }
@@ -92,11 +127,10 @@ void Simlator::clock_tick(uint64_t n) {
 
 void Simlator::init(int argc, char **argv) {
     config->parse(argc, argv);
-    // 不在这里 reset：等 init_monitor→load_mrom 装好镜像后再复位
+    // 不在这里 reset：等 init_monitor→platform_load_img 装好镜像后再复位
     init_DUT_state();
-    nvboard_bind_all_pins(top);
-    nvboard_init();
-    // SDL_Init 会接管 SIGINT/SIGTERM，必须在 nvboard_init 之后再装自己的处理函数
+    platform_init(top);
+    // SDL_Init 会接管 SIGINT/SIGTERM，必须在 platform_init 之后再装自己的处理函数
     std::signal(SIGINT, sim_signal_handler);
     std::signal(SIGTERM, sim_signal_handler);
     std::atexit(sim_atexit_report);
@@ -191,13 +225,10 @@ void InstTracer::print_irring() {
 extern uint64_t get_time_internal();
 bool Simlator::reset() {
     sim_state = RUNNING;
-    // SoC：clock + 高有效 reset；外部输入拉到确定值
+    // 两个平台的顶层都是 clock + 高有效 reset
     top->reset = 1;
     clock_tick(15);
-    top->externalPins_gpio_in = 0;
-    top->externalPins_ps2_clk = 0;
-    top->externalPins_ps2_data = 0;
-    top->externalPins_uart_rx = 1;
+    platform_reset_pins(top);
     top->reset = 0;
     clock_tick(15);
     statistic->reset();

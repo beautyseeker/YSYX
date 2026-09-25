@@ -11,10 +11,7 @@ void init_sdb();
 void init_disasm();
 void init_elf(const char *filename);
 void sdb_mainloop();
-long load_mrom(const char *path);
-long load_flash(const char *path);
-
-extern uint8_t* guest_to_host(paddr_t addr);
+long platform_load_img(const char *path);
 
 
 static void welcome() {
@@ -76,10 +73,7 @@ static long load_img() {
     return 4096; // built-in image size
   }
 
-  /* ysyxSoC：程序在 MROM@0x20000000，经 DPI mrom_read 取指；勿再写入 guest_to_host(RESET_VECTOR)
-   *（RESET_VECTOR 仍是 0x80000000，与 SRAM 映射混用会越界 segfault）。需要裸 .bin，不是 .hex。 */
-  long size = load_flash(img_file);
-  // load_flash("/home/passion/ysyx-workbench/ysyxSoC/char-test.bin");
+  long size = platform_load_img(img_file);
   Log("The image is %s, size = %ld", img_file, size);
   return size;
 }
@@ -102,7 +96,10 @@ static int parse_args(int argc, char *argv[]) {
       case 'l': log_file = optarg; break;
       case 'd': diff_so_file = optarg; break;
       case 'e': elf_file = optarg; break;
-      case 1: img_file = optarg; break;
+      case 1:
+        // +xxx=yyy 是留给 RTL $value$plusargs 的参数
+        if (optarg[0] != '+') img_file = optarg;
+        break;
       default:
         printf("Usage: %s [OPTION...] IMAGE [args]\n\n", argv[0]);
         printf("\t-b,--batch              run with batch mode\n");
@@ -145,7 +142,7 @@ void init_monitor(int argc, char *argv[]) {
   /* Load the image to memory. This will overwrite the built-in image. */
   long img_size = load_img();
 
-  /* MROM 装好后再复位，保证从 0x20000000 取到真实指令 */
+  /* 镜像装好后再复位，保证复位后第一拍就能取到真实指令 */
   Simlator::instance->reset();
   Simlator::instance->init_DUT_state();
 

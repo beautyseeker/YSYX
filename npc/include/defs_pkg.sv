@@ -106,10 +106,12 @@ package defs_pkg;
         logic [31:0] CSR_marchid;
     } CSR_bundle_out;
 
+`ifdef PERF
 `ifdef VERILATOR
-    // 性能计数器按访问地址归类的存储区域，与 ysyxSoC 地址空间一致
+    // 性能计数器按访问地址归类的存储区域，与所在平台（Makefile PLATFORM）的地址空间一致
+`ifdef PERF_SOC
     localparam int PERF_NR_REGION = 8;
-    typedef enum logic [2:0] {
+    typedef enum logic [$clog2(PERF_NR_REGION)-1:0] {
         RG_SRAM, RG_MROM, RG_FLASH, RG_PSRAM, RG_SDRAM, RG_CLINT, RG_MMIO, RG_OTHER
     } perf_region_e;
 
@@ -125,6 +127,21 @@ package defs_pkg;
                               [32'h2100_0000 : 32'h211f_ffff]}) return RG_MMIO;
         else return RG_OTHER;
     endfunction
+`else
+    // NPC 仿真壳：Xbar 只挂 PMEM 与 UART，CLINT 在核内
+    localparam int PERF_NR_REGION = 4;
+    typedef enum logic [$clog2(PERF_NR_REGION)-1:0] {
+        RG_PMEM, RG_UART, RG_CLINT, RG_OTHER
+    } perf_region_e;
+
+    function automatic perf_region_e perf_region(input logic [31:0] addr);
+        if      (addr inside {[32'h8000_0000 : 32'h87ff_ffff]}) return RG_PMEM;
+        else if (addr inside {[32'h1000_0048 : 32'h1000_004f]}) return RG_CLINT;
+        else if (addr inside {[32'h1000_0000 : 32'h1000_0004]}) return RG_UART;
+        else return RG_OTHER;
+    endfunction
+`endif
+`endif
 `endif
 
     // 添加默认内存初始化文件路径

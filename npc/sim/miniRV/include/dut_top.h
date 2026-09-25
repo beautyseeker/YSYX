@@ -11,7 +11,15 @@
 
 typedef TOP_NAME DutTop;
 
-// Verilator 把顶层模块名也编进层次：ysyxSoCFull.asic.cpu.cpu.*
-// 以 build/obj/.../VysyxSoCFull___024root.h 为准
+// Verilator 把顶层模块名也编进层次，以 build/$(PLATFORM)/obj/.../V*___024root.h 为准
+#if defined(PLATFORM_SOC)
+// ysyxSoCFull.asic.cpu.cpu.*
 #define DUT_CPU_SIG(rootp, sig) \
     ((rootp)->ysyxSoCFull__DOT__asic__DOT__cpu__DOT__cpu__DOT__##sig)
+#elif defined(PLATFORM_NPC)
+// TopMiniRV.cpu.*
+#define DUT_CPU_SIG(rootp, sig) \
+    ((rootp)->TopMiniRV__DOT__cpu__DOT__##sig)
+#else
+#error "PLATFORM_NPC or PLATFORM_SOC must be defined by Makefile"
+#endif

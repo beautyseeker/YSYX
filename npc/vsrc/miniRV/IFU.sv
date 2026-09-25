@@ -80,8 +80,9 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
             PC_current <= PC_next;
     end
 
+`ifdef PERF
 `ifdef VERILATOR
-    // 仿真专用性能计数器，综合工具不定义 VERILATOR，不会进网表。
+    // 仿真专用性能计数器：Makefile PERF=1 且由 Verilator 编译时才包含。
     // 复位后每拍恰好落入下面六类之一，六者之和等于总周期数。
     logic [63:0] ifu_ar_stall_cnt;    // IDLE    && !ARready  ：取指地址发不出去
     logic [63:0] ifu_ar_hs_cnt;       // IDLE    &&  ARready  ：取指地址握手
@@ -124,6 +125,7 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
                 ifu_fetch_region_cnt[ifu_region] <= ifu_fetch_region_cnt[ifu_region] + 1;
         end
     end
+`endif
 `endif
 
 endmodule

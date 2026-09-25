@@ -179,8 +179,9 @@ module LSU #(parameter XLEN = 32)
         end
     end
 
+`ifdef PERF
 `ifdef VERILATOR
-    // 仿真专用性能计数器，综合工具不定义 VERILATOR，不会进网表。
+    // 仿真专用性能计数器：Makefile PERF=1 且由 Verilator 编译时才包含。
     // 访存指令停在 IFU 的 HOLD 期间 mem_*_en 一直为高，直到 R/B 握手那拍，
     // 所以 mem_*_en 为高的拍数就是每次访存从发请求到完成的延迟（含两端）。
     logic [63:0] lsu_load_cnt;          // R 握手：取到数据
@@ -244,6 +245,7 @@ module LSU #(parameter XLEN = 32)
             end
         end
     end
+`endif
 `endif
 
 endmodule

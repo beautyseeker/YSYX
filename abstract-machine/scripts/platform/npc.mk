@@ -26,7 +26,9 @@ image: image-dep
 	@$(OBJCOPY) -S --set-section-flags .bss=alloc,contents -O binary $(IMAGE).elf $(IMAGE).bin
 
 run: insert-arg
-	@hexdump -v -e '1/4 "%08x" "\n"' $(IMAGE).bin > $(IMAGE).hex
-	$(MAKE) -C $(NPC_HOME) IMAGE=$(IMAGE).hex sim
+	$(MAKE) -C $(NPC_HOME) PLATFORM=npc TRACE=$(TRACE) \
+    PERF=$(PERF) BATCH=$(BATCH) IMAGE=$(IMAGE).bin \
+    MEM_LATENCY=$(MEM_LATENCY) \
+    sim
 
 .PHONY: insert-arg

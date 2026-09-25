@@ -120,7 +120,7 @@ public:
     DutTop* top;
     DUT_data* dut_data;
     NPC_State* npc_state;
-    IFDEF(CONFIG_WAVE, VerilatedVcdC* tfp);
+    IFDEF(CONFIG_WAVE, VerilatedVcdC* tfp = nullptr);
     IFDEF(CONFIG_ITRACE, InstTracer* itracer);
     static Simlator* instance;
 
@@ -156,7 +156,10 @@ public:
     SimState get_state() const { return sim_state; }
     void set_state(SimState s) { sim_state = s; }
     // 执行 RTL 的 final 块（性能计数器报告）；进程里只能执行一次
-    void perf_report() { if (!finalized) { finalized = true; top->final(); } }
+    // PERF=1 时报告同时写入环境变量 PERF_FILE 指定的文件
+    void perf_report();
+    // 冲刷并关闭 VCD；exit() 不会析构栈上的 Simlator，需要由 atexit 调用
+    void close_wave();
     CPU_Statistic* get_statistic() const { return statistic; }
     const char* get_img_name() const { return config->get_filename(); }
     const char* get_img_path() const { return config->img_path.c_str(); }

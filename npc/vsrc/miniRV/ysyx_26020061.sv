@@ -73,7 +73,7 @@ module ysyx_26020061 #(
     output logic [3:0]  io_slave_rid
 );
 
-    // 仿真调试信号（非 SoC 顶层端口，供 top_TopMiniRV 层次引用）
+    // 仿真调试信号（非 SoC 顶层端口，供仿真主程经 DUT_CPU_SIG 层次引用）
     logic [DATA_WIDTH-1:0] PC_current  /* verilator public_flat_rd */;
     logic [DATA_WIDTH-1:0] PC_next     /* verilator public_flat_rd */;
     logic [DATA_WIDTH-1:0] instruction /* verilator public_flat_rd */;
@@ -241,9 +241,12 @@ module ysyx_26020061 #(
     assign ext_bus.Rlast    = io_master_rlast;
     assign ext_bus.Rid      = io_master_rid;
 
+// `ifdef 只能跟一个宏名，不能写 &&；两个条件都要成立就嵌套
+`ifdef PERF
 `ifdef VERILATOR
     // ======================= 仿真专用性能计数器 =======================
-    // 综合工具不定义 VERILATOR，这一段连同 IFU/LSU 里的计数器都不会进网表。
+    // PERF 由仿真 Makefile（PERF=1）定义，VERILATOR 只在 Verilator 下存在，
+    // 这一段连同 IFU/LSU 里的计数器都不会进网表。
     // 报告在 final 块里输出，由仿真环境在结束时调用 top->final() 触发。
     typedef enum logic [3:0] {
         IC_ALU_R, IC_ALU_I, IC_UPPER, IC_LOAD, IC_STORE, IC_BRANCH,
@@ -437,6 +440,7 @@ module ysyx_26020061 #(
         perf_check("sum(class cycles) + tail == cycles", sum_cycle + perf_gap, cycles);
         $display("===================================================================");
     end
+`endif
 `endif
 
 endmodule

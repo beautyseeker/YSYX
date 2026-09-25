@@ -1,25 +1,20 @@
-// NPC 仿真壳：实例化官方 CPU 顶层 + 外挂 AXI RAM/UART（替代原核内存储器/串口）
+// NPC 仿真壳：实例化官方 CPU 顶层 + 外挂 AXI RAM/UART（PLATFORM=npc 的 Verilator 顶层）
+// 端口与 ysyxSoCFull 保持一致（clock + 高有效 reset），仿真主程两平台共用
 import defs_pkg::*;
 
-module top_TopMiniRV #(
+module TopMiniRV #(
     parameter DATA_WIDTH = 32,
     parameter ADDR_WIDTH = 24,
     parameter REG_COUNT  = 16,
     parameter RESET_VEC  = 32'h8000_0000
 ) (
-    input  logic                  clk,
-    input  logic                  rst_n,
-
-    output logic [DATA_WIDTH-1:0] PC_current,
-    output logic [DATA_WIDTH-1:0] PC_next,
-    output logic [DATA_WIDTH-1:0] instruction,
-    output logic [DATA_WIDTH-1:0] gpr [REG_COUNT-1:0],
-    output CSR_bundle_out         csr_bundle,
-    output logic                  fire
+    input  logic clock,
+    input  logic reset
 );
 
-    logic reset;
-    assign reset = ~rst_n;
+    logic clk, rst_n;
+    assign clk   = clock;
+    assign rst_n = ~reset;
 
     // CPU master ↔ 仿真 Xbar
     logic        m_awready, m_awvalid;
@@ -170,15 +165,5 @@ module top_TopMiniRV #(
     UART #(.XLEN(DATA_WIDTH)) uart (
         .clk(clk), .rst_n(rst_n), .bus(uart_bus.Slave)
     );
-
-    // 调试口：层次引用 CPU 内部 public 信号
-    assign PC_current  = cpu.PC_current;
-    assign PC_next     = cpu.PC_next;
-    assign instruction = cpu.instruction;
-    assign fire        = cpu.fire;
-    assign csr_bundle  = cpu.csr_bundle;
-    for (genvar i = 0; i < REG_COUNT; i++) begin : gpr_fwd
-        assign gpr[i] = cpu.gpr[i];
-    end
 
 endmodule

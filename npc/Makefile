@@ -15,20 +15,51 @@
 # 以本 Makefile 所在目录为工程根，避免空的 NPC_HOME 环境变量干扰
 NPC_ROOT    := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
-MODULE   ?= ysyxSoCFull
-# Verilator --top-module
-TOP      ?= ysyxSoCFull
+# 仿真平台：
+#   npc - 核 + 简易 Xbar/RAM/UART，快速验证正确性与核内性能（默认）
+#   soc - 核接入 ysyxSoC，含 MROM/FLASH/PSRAM/SDRAM 等真实外设时序
+PLATFORM ?= npc
+ifeq ($(filter $(PLATFORM),npc soc),)
+$(error PLATFORM must be npc or soc, got '$(PLATFORM)')
+endif
+
 IMAGE    ?=
-BATCH    ?=
 CYCLES   ?= 10000
 
-BUILD_DIR ?= $(NPC_ROOT)/build
-OBJ_DIR   ?= $(BUILD_DIR)/obj
-WAVE_DIR  ?= $(BUILD_DIR)/wave
-VCD_FILE  ?= $(BUILD_DIR)/wave/$(TOP).vcd
+# 运行选项（1 开 / 0 关）：
+#   TRACE - dump VCD 波形到 $(IMAGE 去后缀).vcd，默认关闭
+#   PERF  - 编入 RTL 性能计数器，结束时打印并保存到 $(IMAGE 去后缀).perf，默认开启
+#   BATCH - 启动后直接运行，不进入 sdb 交互，默认开启
+# 未设置或传空值（如 AM 转发的 TRACE=）都按默认值处理
+override TRACE := $(if $(filter 1,$(TRACE)),1,0)
+override PERF  := $(if $(filter 0,$(PERF)),0,1)
+override BATCH := $(if $(filter 0,$(BATCH)),0,1)
 
 VSRC_DIR    := $(NPC_ROOT)/vsrc/miniRV
-VSRC_DIR    += $(NPC_ROOT)/../ysyxSoC/perip $(NPC_ROOT)/../ysyxSoC/build/
+
+ifeq ($(PLATFORM),soc)
+MODULE        := ysyxSoCFull
+TOP           := ysyxSoCFull
+VSRC_DIR      += $(NPC_ROOT)/../ysyxSoC/perip $(NPC_ROOT)/../ysyxSoC/build/
+VSRCS_EXCLUDE := TopMiniRV.sv RAM.sv UART.sv Xbar.sv SimpleBus_if.sv
+PLATFORM_VFLAGS := +define+PERF_SOC
+PLATFORM_CFLAGS := -DPLATFORM_SOC
+else
+MODULE        := TopMiniRV
+TOP           := TopMiniRV
+VSRCS_EXCLUDE := SimpleBus_if.sv
+PLATFORM_VFLAGS :=
+PLATFORM_CFLAGS := -DPLATFORM_NPC
+endif
+
+# TRACE / PERF 改变编译结果，不同组合各用一套目录，切换时不会误用旧二进制
+BUILD_VARIANT := $(if $(filter 1,$(TRACE)),-trace,)$(if $(filter 0,$(PERF)),-noperf,)
+BUILD_DIR ?= $(NPC_ROOT)/build/$(PLATFORM)$(BUILD_VARIANT)
+OBJ_DIR   ?= $(BUILD_DIR)/obj
+IMAGE_STEM = $(basename $(IMAGE))
+VCD_FILE  ?= $(if $(IMAGE),$(IMAGE_STEM).vcd,$(BUILD_DIR)/$(TOP).vcd)
+PERF_FILE ?= $(IMAGE_STEM).perf
+
 SIM_DIR     := $(NPC_ROOT)/sim/miniRV
 CONSTR_DIR  := $(NPC_ROOT)/constr
 CSRC_DIR    := $(NPC_ROOT)/csrc
@@ -40,10 +71,9 @@ VERILATOR   ?= verilator
 GTKWAVE     ?= gtkwave
 
 # ---------- 公共 RTL ----------
-# 排除旧仿真壳及其本地外设（SoC 已提供存储器/UART）
+# soc 平台排除 NPC 仿真壳及其本地外设（SoC 已提供存储器/UART）
 PKG_SV := $(wildcard $(NPC_ROOT)/include/defs_pkg.sv)
 VSRCS_RAW := $(PKG_SV) $(shell find $(VSRC_DIR) -name '*.sv' -o -name '*.v' 2>/dev/null | sort)
-VSRCS_EXCLUDE := TopMiniRV.sv RAM.sv UART.sv Xbar.sv SimpleBus_if.sv
 VSRCS := $(filter-out $(addprefix %/,$(VSRCS_EXCLUDE)),$(VSRCS_RAW))
 
 # ---------- Verilator 公共选项 ----------
@@ -57,10 +87,12 @@ VERILATOR_FLAGS = -MMD --build -cc -sv \
 	--no-timing \
 	--autoflush \
 	--top-module $(TOP) \
-	--Mdir $(OBJ_DIR)/$(MODULE)
+	--Mdir $(OBJ_DIR)/$(MODULE) \
+	$(PLATFORM_VFLAGS)
 
 # 波形：make TRACE=1 开启 --trace（注意磁盘；默认关闭以免 VCD 撑爆）
 VERILATOR_FLAGS += $(if $(filter 1,$(TRACE)),--trace,)
+VERILATOR_FLAGS += $(if $(filter 1,$(PERF)),+define+PERF,)
 
 # 仿真程序运行所依赖的头文件目录
 INC_PATH  := $(NPC_ROOT)/sim/miniRV/include
@@ -73,7 +105,9 @@ CXXFLAGS_COMMON := $(INCFLAGS) \
 	-DTOP_NAME=V$(TOP) \
 	-DTOP_HEADER=V$(TOP).h \
 	-DTOP_ROOT_HEADER=V$(TOP)___024root.h \
+	$(PLATFORM_CFLAGS) \
 	$(if $(filter 1,$(TRACE)),-DCONFIG_WAVE,)  \
+	$(if $(filter 1,$(PERF)),-DCONFIG_PERF,)  \
 	-g
 
 # ysyx 提交追踪（保留，勿删 sim 里的 git_commit）
@@ -98,16 +132,22 @@ $(AUTO_BIND): $(NXDC)
 # =============================================================================
 # 仿真程序构建列表
 # =============================================================================
-SIM_MAIN   := $(SIM_DIR)/sim_$(TOP).cpp
+SIM_MAIN   := $(SIM_DIR)/sim_main.cpp
 SIM_SRCS := $(shell find $(SIM_DIR)/src -name '*.cpp' -o -name '*.c' 2>/dev/null | sort)
-SIM_SRCS := $(filter-out %/npc_sim_main.cpp,$(SIM_SRCS))
-# nvboard.mk 注入的 LDFLAGS（SDL2 等）也要链上；NVBOARD_ARCHIVE 提供 nvboard_* 实现
-LDFLAGS_SIM := -lcapstone -lreadline -lhistory -ldl $(LDFLAGS)
+SIM_SRCS := $(filter-out %/npc_sim_main.cpp $(SIM_DIR)/src/platform/%,$(SIM_SRCS))
+SIM_SRCS += $(SIM_DIR)/src/platform/$(PLATFORM).cpp
+LDFLAGS_SIM := -lcapstone -lreadline -lhistory -ldl
 
-$(SIM_BIN): $(VSRCS) $(SIM_MAIN) $(SIM_SRCS) $(AUTO_BIND) $(NVBOARD_ARCHIVE)
-	@mkdir -p $(WAVE_DIR) $(OBJ_DIR)/$(MODULE) $(dir $@)
+# NVBoard 只接在 SoC 的 GPIO/PS2/VGA 上
+ifeq ($(PLATFORM),soc)
+SIM_SRCS    += $(AUTO_BIND) $(NVBOARD_ARCHIVE)
+LDFLAGS_SIM += $(LDFLAGS)
+endif
+
+$(SIM_BIN): $(VSRCS) $(SIM_MAIN) $(SIM_SRCS)
+	@mkdir -p $(OBJ_DIR)/$(MODULE) $(dir $@)
 	$(VERILATOR) $(VERILATOR_FLAGS) \
-		--exe $(SIM_MAIN) $(SIM_SRCS) $(AUTO_BIND) $(NVBOARD_ARCHIVE) \
+		--exe $(SIM_MAIN) $(SIM_SRCS) \
 		$(addprefix -CFLAGS ,$(CXXFLAGS_COMMON)) \
 		$(addprefix -LDFLAGS ,$(LDFLAGS_SIM)) \
 		-o $(abspath $@) \
@@ -122,12 +162,14 @@ $(SIM_BIN): $(VSRCS) $(SIM_MAIN) $(SIM_SRCS) $(AUTO_BIND) $(NVBOARD_ARCHIVE)
 DIFF_SO  ?=
 SIM_ARGS  = $(IMAGE)
 SIM_ARGS += $(if $(DIFF_SO),$(if $(wildcard $(DIFF_SO)),--diff=$(DIFF_SO),),)
-SIM_ARGS += $(if $(BATCH),--batch,)
+SIM_ARGS += $(if $(filter 1,$(BATCH)),--batch,)
+# npc 平台 RAM 在 AR/AW 握手后额外等待的周期数（默认 0）
+SIM_ARGS += $(if $(MEM_LATENCY),+mem_latency=$(MEM_LATENCY),)
 
 sim run: $(SIM_BIN)
 	$(call git_commit,"sim RTL")
-	@test -n "$(IMAGE)" || (echo "ERROR: set IMAGE=path/to/image.hex"; exit 1)
-	VCD_FILE=$(VCD_FILE) $(abspath $(SIM_BIN)) $(SIM_ARGS)
+	@test -n "$(IMAGE)" || (echo "ERROR: set IMAGE=path/to/image.bin"; exit 1)
+	VCD_FILE=$(VCD_FILE) PERF_FILE=$(PERF_FILE) $(abspath $(SIM_BIN)) $(SIM_ARGS)
 
 # =============================================================================
 # 波形
@@ -146,8 +188,8 @@ clean:
 
 help:
 	@echo "NPC Makefile.npc targets:"
-	@echo "  sim/run   IMAGE=<hex> [BATCH=1] [MODULE=TopMiniRV]"
-	@echo "  wave      [VCD_FILE=path]     # gtkwave"
+	@echo "  sim/run   IMAGE=<bin> [PLATFORM=npc|soc] [TRACE=0|1] [PERF=1|0] [BATCH=1|0] [MEM_LATENCY=N]"
+	@echo "  wave      IMAGE=<bin> | VCD_FILE=path   # gtkwave"
 	@echo "  board     MODULE=<name> CATEGORY=digital"
 	@echo "  clean"
 	@echo ""

@@ -8,7 +8,7 @@ int main(int argc, char **argv) {
     DutTop* top = new DutTop;
     auto cpu = Simlator(top);
     cpu.init(argc, argv);
-    printf("ysyxSoCFull initialized.\n");
+    printf("%s initialized.\n", DUT_TOP_TOSTRING(TOP_NAME));
     init_monitor(argc, argv);
     cpu.perf_report();
     printf("monitor initialized.\n");

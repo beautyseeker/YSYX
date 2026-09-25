@@ -19,6 +19,9 @@ image: image-dep
 	@$(OBJCOPY) -S --set-section-flags .bss=alloc,contents -O binary $(IMAGE).elf $(IMAGE).bin
 
 run: insert-arg
-	$(MAKE) -C $(NPC_HOME) TRACE=$(TRACE) IMAGE=$(IMAGE).bin sim
+	$(MAKE) -C $(NPC_HOME) PLATFORM=soc TRACE=$(TRACE)\
+	PERF=$(PERF) BATCH=$(BATCH) IMAGE=$(IMAGE).bin \
+	MEM_LATENCY=$(MEM_LATENCY) \
+	sim
 
 .PHONY: insert-arg
