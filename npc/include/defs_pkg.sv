@@ -106,6 +106,27 @@ package defs_pkg;
         logic [31:0] CSR_marchid;
     } CSR_bundle_out;
 
+`ifdef VERILATOR
+    // 性能计数器按访问地址归类的存储区域，与 ysyxSoC 地址空间一致
+    localparam int PERF_NR_REGION = 8;
+    typedef enum logic [2:0] {
+        RG_SRAM, RG_MROM, RG_FLASH, RG_PSRAM, RG_SDRAM, RG_CLINT, RG_MMIO, RG_OTHER
+    } perf_region_e;
+
+    function automatic perf_region_e perf_region(input logic [31:0] addr);
+        // CLINT 落在 UART 的 4KB 窗口内，必须先于 MMIO 判断
+        if      (addr inside {[32'h0f00_0000 : 32'h0f00_1fff]}) return RG_SRAM;
+        else if (addr inside {[32'h2000_0000 : 32'h2000_0fff]}) return RG_MROM;
+        else if (addr inside {[32'h3000_0000 : 32'h3fff_ffff]}) return RG_FLASH;
+        else if (addr inside {[32'h8000_0000 : 32'h803f_ffff]}) return RG_PSRAM;
+        else if (addr inside {[32'ha000_0000 : 32'ha7ff_ffff]}) return RG_SDRAM;
+        else if (addr inside {[32'h1000_0048 : 32'h1000_004f]}) return RG_CLINT;
+        else if (addr inside {[32'h1000_0000 : 32'h1001_1fff],
+                              [32'h2100_0000 : 32'h211f_ffff]}) return RG_MMIO;
+        else return RG_OTHER;
+    endfunction
+`endif
+
     // 添加默认内存初始化文件路径
     parameter string RAM_FILE_DEFAULT = "/home/passion/ysyx-workbench/am-kernels/tests/cpu-tests/build/fib-minirv-npc.hex";
     parameter string ROM_FILE_DEFAULT = "/home/passion/ysyx-workbench/am-kernels/tests/cpu-tests/build/fib-minirv-npc.hex";

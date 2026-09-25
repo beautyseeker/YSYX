@@ -112,6 +112,7 @@ private:
     CPU_Statistic* statistic;
     CPU_Config* config;
     SimState sim_state;
+    bool finalized = false;
 
     void clock_tick(uint64_t n);
 
@@ -154,6 +155,8 @@ public:
     // --- 仿真控制接口 ---
     SimState get_state() const { return sim_state; }
     void set_state(SimState s) { sim_state = s; }
+    // 执行 RTL 的 final 块（性能计数器报告）；进程里只能执行一次
+    void perf_report() { if (!finalized) { finalized = true; top->final(); } }
     CPU_Statistic* get_statistic() const { return statistic; }
     const char* get_img_name() const { return config->get_filename(); }
     const char* get_img_path() const { return config->img_path.c_str(); }

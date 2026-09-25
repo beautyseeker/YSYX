@@ -179,4 +179,71 @@ module LSU #(parameter XLEN = 32)
         end
     end
 
+`ifdef VERILATOR
+    // 仿真专用性能计数器，综合工具不定义 VERILATOR，不会进网表。
+    // 访存指令停在 IFU 的 HOLD 期间 mem_*_en 一直为高，直到 R/B 握手那拍，
+    // 所以 mem_*_en 为高的拍数就是每次访存从发请求到完成的延迟（含两端）。
+    logic [63:0] lsu_load_cnt;          // R 握手：取到数据
+    logic [63:0] lsu_load_cycle_cnt;    // mem_read_en 为高的拍数
+    logic [63:0] lsu_ar_stall_cnt;      // RD_IDLE && !ARready：读地址发不出去
+    logic [63:0] lsu_r_stall_cnt;       // RD_WAIT_RESP && !Rvalid：等读数据
+    logic [63:0] lsu_store_cnt;         // B 握手：写完成
+    logic [63:0] lsu_store_cycle_cnt;   // mem_write_en 为高的拍数
+    logic [63:0] lsu_aw_w_cycle_cnt;    // WR_IDLE 阶段（含 AW/W 握手拍）
+    logic [63:0] lsu_b_stall_cnt;       // WR_WAIT_RESP && !Bvalid：等写响应
+    logic [63:0] lsu_load_region_cnt    [PERF_NR_REGION];
+    logic [63:0] lsu_load_region_cycle  [PERF_NR_REGION];
+    logic [63:0] lsu_store_region_cnt   [PERF_NR_REGION];
+    logic [63:0] lsu_store_region_cycle [PERF_NR_REGION];
+
+    perf_region_e lsu_region;
+    assign lsu_region = perf_region(addr);
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            lsu_load_cnt        <= '0;
+            lsu_load_cycle_cnt  <= '0;
+            lsu_ar_stall_cnt    <= '0;
+            lsu_r_stall_cnt     <= '0;
+            lsu_store_cnt       <= '0;
+            lsu_store_cycle_cnt <= '0;
+            lsu_aw_w_cycle_cnt  <= '0;
+            lsu_b_stall_cnt     <= '0;
+            for (int i = 0; i < PERF_NR_REGION; i++) begin
+                lsu_load_region_cnt[i]    <= '0;
+                lsu_load_region_cycle[i]  <= '0;
+                lsu_store_region_cnt[i]   <= '0;
+                lsu_store_region_cycle[i] <= '0;
+            end
+        end else begin
+            if (mem_read_en) begin
+                lsu_load_cycle_cnt <= lsu_load_cycle_cnt + 1;
+                lsu_load_region_cycle[lsu_region] <= lsu_load_region_cycle[lsu_region] + 1;
+                if (rd_cur == RD_IDLE && !bus.ARready)
+                    lsu_ar_stall_cnt <= lsu_ar_stall_cnt + 1;
+            end
+            if (rd_cur == RD_WAIT_RESP) begin
+                if (bus.Rvalid) begin
+                    lsu_load_cnt <= lsu_load_cnt + 1;
+                    lsu_load_region_cnt[lsu_region] <= lsu_load_region_cnt[lsu_region] + 1;
+                end else
+                    lsu_r_stall_cnt <= lsu_r_stall_cnt + 1;
+            end
+            if (mem_write_en) begin
+                lsu_store_cycle_cnt <= lsu_store_cycle_cnt + 1;
+                lsu_store_region_cycle[lsu_region] <= lsu_store_region_cycle[lsu_region] + 1;
+                if (wr_cur == WR_IDLE)
+                    lsu_aw_w_cycle_cnt <= lsu_aw_w_cycle_cnt + 1;
+            end
+            if (wr_cur == WR_WAIT_RESP) begin
+                if (bus.Bvalid) begin
+                    lsu_store_cnt <= lsu_store_cnt + 1;
+                    lsu_store_region_cnt[lsu_region] <= lsu_store_region_cnt[lsu_region] + 1;
+                end else
+                    lsu_b_stall_cnt <= lsu_b_stall_cnt + 1;
+            end
+        end
+    end
+`endif
+
 endmodule

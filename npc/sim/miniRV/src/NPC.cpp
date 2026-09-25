@@ -5,6 +5,24 @@
 #include "VysyxSoCFull.h"
 #include <cstring>
 #include <cstdlib>
+#include <csignal>
+
+// 推进时钟期间收到信号只置标志，由 execute 在两拍之间收尾，避免在 eval 中途读计数器
+static volatile sig_atomic_t sim_signal = 0;
+static volatile sig_atomic_t sim_in_execute = 0;
+
+static void sim_signal_handler(int sig) {
+    if (sim_in_execute && !sim_signal) {
+        sim_signal = sig;
+        return;
+    }
+    // 停在 sdb 提示符，或连按两次 Ctrl+C：直接退出，由 atexit 打印性能报告
+    exit(128 + sig);
+}
+
+static void sim_atexit_report() {
+    if (Simlator::instance) Simlator::instance->perf_report();
+}
 
 #ifdef CONFIG_RVE
 const char *rv32_reg_name[] = {
@@ -78,6 +96,10 @@ void Simlator::init(int argc, char **argv) {
     init_DUT_state();
     nvboard_bind_all_pins(top);
     nvboard_init();
+    // SDL_Init 会接管 SIGINT/SIGTERM，必须在 nvboard_init 之后再装自己的处理函数
+    std::signal(SIGINT, sim_signal_handler);
+    std::signal(SIGTERM, sim_signal_handler);
+    std::atexit(sim_atexit_report);
 }
 
 bool Simlator::load_rom(const char* rom_path) {
@@ -94,7 +116,8 @@ extern void difftest_step(vaddr_t npc_pc, vaddr_t npc_next_pc);
 extern void wp_scan_wp();
 
 void Simlator::execute(uint64_t n) {
-    for (uint64_t i = 0; i < n && sim_state == RUNNING; ++i) {
+    sim_in_execute = 1;
+    for (uint64_t i = 0; i < n && sim_state == RUNNING && !sim_signal; ++i) {
         // fire 在提交沿之前为高：本拍上升沿才会写回 GPR / 更新 PC。
         // 必须先采样再 clock，提交后再做 DiffTest。
         bool inst_valid = !in_reset() && get_fire();
@@ -135,6 +158,13 @@ void Simlator::execute(uint64_t n) {
         });
         npc_state->current_pc = get_pc();
         npc_state->next_pc = get_pc_next();
+    }
+    sim_in_execute = 0;
+    if (sim_signal) {
+        perf_report();
+        printf("\nSimulation interrupted by signal %d at PC=0x%08x after [%lu] inst [%lu] cycles\n",
+               (int)sim_signal, get_pc(), statistic->inst_nr, statistic->cycle_nr);
+        exit(128 + sim_signal);
     }
 }
 

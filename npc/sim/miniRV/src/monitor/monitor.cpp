@@ -44,6 +44,7 @@ void print_statistic(Simlator* cpu) {
 }
 
 void print_trap_state(Simlator* cpu, int state) {
+  cpu->perf_report();
   auto stat = cpu->get_statistic();
   double cpi = (stat->inst_nr > 0)
                  ? (double)stat->cycle_nr / (double)stat->inst_nr

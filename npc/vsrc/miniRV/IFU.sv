@@ -80,4 +80,50 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
             PC_current <= PC_next;
     end
 
+`ifdef VERILATOR
+    // 仿真专用性能计数器，综合工具不定义 VERILATOR，不会进网表。
+    // 复位后每拍恰好落入下面六类之一，六者之和等于总周期数。
+    logic [63:0] ifu_ar_stall_cnt;    // IDLE    && !ARready  ：取指地址发不出去
+    logic [63:0] ifu_ar_hs_cnt;       // IDLE    &&  ARready  ：取指地址握手
+    logic [63:0] ifu_r_stall_cnt;     // WAIT_RD && !Rvalid   ：等存储器返回指令
+    logic [63:0] ifu_fetch_cnt;       // WAIT_RD &&  Rvalid   ：取到指令
+    logic [63:0] ifu_hold_stall_cnt;  // HOLD    && !idu_ready：已取到，后端还没接走
+    logic [63:0] ifu_fire_cnt;        // HOLD    &&  idu_ready：指令交给后端
+    // 按 PC 所在存储区域统计取指次数和取指拍数（IDLE + WAIT_RD）
+    logic [63:0] ifu_fetch_region_cnt   [PERF_NR_REGION];
+    logic [63:0] ifu_fetch_region_cycle [PERF_NR_REGION];
+
+    perf_region_e ifu_region;
+    assign ifu_region = perf_region(PC_current);
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            ifu_ar_stall_cnt   <= '0;
+            ifu_ar_hs_cnt      <= '0;
+            ifu_r_stall_cnt    <= '0;
+            ifu_fetch_cnt      <= '0;
+            ifu_hold_stall_cnt <= '0;
+            ifu_fire_cnt       <= '0;
+            for (int i = 0; i < PERF_NR_REGION; i++) begin
+                ifu_fetch_region_cnt[i]   <= '0;
+                ifu_fetch_region_cycle[i] <= '0;
+            end
+        end else begin
+            case (current)
+                IDLE:    if (bus.ARready) ifu_ar_hs_cnt      <= ifu_ar_hs_cnt + 1;
+                         else             ifu_ar_stall_cnt   <= ifu_ar_stall_cnt + 1;
+                WAIT_RD: if (bus.Rvalid)  ifu_fetch_cnt      <= ifu_fetch_cnt + 1;
+                         else             ifu_r_stall_cnt    <= ifu_r_stall_cnt + 1;
+                HOLD:    if (idu_ready)   ifu_fire_cnt       <= ifu_fire_cnt + 1;
+                         else             ifu_hold_stall_cnt <= ifu_hold_stall_cnt + 1;
+                default: ;
+            endcase
+            if (current != HOLD)
+                ifu_fetch_region_cycle[ifu_region] <= ifu_fetch_region_cycle[ifu_region] + 1;
+            if (current == WAIT_RD && bus.Rvalid)
+                ifu_fetch_region_cnt[ifu_region] <= ifu_fetch_region_cnt[ifu_region] + 1;
+        end
+    end
+`endif
+
 endmodule
