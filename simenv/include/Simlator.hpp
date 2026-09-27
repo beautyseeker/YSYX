@@ -1,14 +1,10 @@
 #ifndef __SIMULATOR_HPP__
 #define __SIMULATOR_HPP__
 
-#include "dut_top.h"
+#include "simconfig.h"
+#include "core/IDut.hpp"   // DUT 边界契约：引擎**只**经它访问被测设计
 #include "isa.h"
 #include <string>
-#include "verilated.h"
-// CONFIG_WAVE 仅由 Makefile TRACE=1 注入；勿在此硬编码 #define CONFIG_WAVE
-#ifdef CONFIG_WAVE
-#include "verilated_vcd_c.h"
-#endif
 
 // 仿真状态定义（保持与 SDB 同步）
 enum SimState { RUNNING, STOP, ABORT, QUIT, END };
@@ -29,7 +25,6 @@ struct NPC_State {
 
 struct CPU_Statistic
 {
-    uint64_t sim_tick;
     uint64_t cycle_nr;
     uint64_t inst_nr;
     uint64_t boot_time;
@@ -122,17 +117,25 @@ private:
     bool finalized = false;
     uint64_t idle_cycles = 0;   // 距上一次指令退休已经过去的周期数，看门狗判定用
 
+    IDut* dut;                  // 被测设计（S2 起只经 IDut 访问，看不见 Verilator 类型）
+    // 最近一次采样的核状态：get_pc() 等访问器读它；gpr 由 get_gpr() 按需刷新。
+    // mutable：const 访问器也要刷新寄存器堆（IDut::sample_regs）
+    mutable CoreSnapshot snap;
+#if SIM_WAVE
+    bool wave_opened = false;   // close_wave() 要幂等（atexit 与析构都会调），由引擎记账
+#endif
+
     void clock_tick(uint64_t n);
 
 public:
-    DutTop* top;
     DUT_data* dut_data;
     NPC_State* npc_state;
-    IFDEF(CONFIG_WAVE, VerilatedVcdC* tfp = nullptr);
-    IFDEF(CONFIG_ITRACE, InstTracer* itracer);
+#if SIM_ITRACE
+    InstTracer* itracer;
+#endif
     static Simlator* instance;
 
-    Simlator(DutTop* DUT);
+    Simlator(IDut* DUT);
     ~Simlator();
 
     // --- 仿真初始化接口 ---
@@ -146,14 +149,19 @@ public:
     void run();
     void init(int argc, char **argv);
 
-    // 穿过 SoC 层次访问 ysyx_26020061（public_flat_rd）
-    vaddr_t get_pc() const { return DUT_CPU_SIG(top->rootp, PC_current); }
-    vaddr_t get_pc_next() const { return DUT_CPU_SIG(top->rootp, PC_next); }
-    word_t get_inst() const { return DUT_CPU_SIG(top->rootp, instruction); }
-    bool get_fire() const { return DUT_CPU_SIG(top->rootp, fire); }
-    bool in_reset() const { return top->reset != 0; }
-    word_t get_gpr(int idx) const;
+    // --- DUT 信号（读最近一次每拍采样的快照，不再有层次化路径）---
+    // 采样时刻：execute() 在时钟上升沿前采一次（提交信息），沿后再采一次（新的 PC / 看门狗
+    // 打印 / npc_state）；寄存器堆另由 get_gpr() 按需刷新。
+    vaddr_t get_pc() const { return snap.pc; }
+    vaddr_t get_pc_next() const { return snap.next_pc; }
+    word_t get_inst() const { return snap.inst; }
+    bool get_fire() const { return snap.fire; }
+    bool in_reset() const { return snap.in_reset; }
+    word_t get_gpr(int idx) const;      // 边沿后读寄存器堆（内部调 IDut::sample_regs）
     word_t get_gpr(const char *name) const;
+
+    // --- 镜像装载（转投 IDut::load_image：npc 装 pmem，SoC 装 flash）---
+    long load_image(const std::string &path) { return dut->load_image(path); }
     
     // --- 内存访问接口 ---
     // 供 SDB 扫描内存或 DiffTest 使用

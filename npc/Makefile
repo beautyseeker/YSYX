@@ -35,6 +35,8 @@ CYCLES   ?= 0
 #   TRACE - dump VCD 波形到 $(IMAGE 去后缀).vcd，默认关闭
 #   PERF  - 编入 RTL 性能计数器，结束时打印并保存到 $(IMAGE 去后缀).perf，默认开启
 #   BATCH - 启动后直接运行，不进入 sdb 交互，默认开启
+#   仿真功能开关（ITRACE/MTRACE/DTRACE/FTRACE/DIFFTEST/WATCHPOINT/EXPR_TEST/RT_CHECK）
+#   见下方"仿真器功能开关"，默认值写在 simenv/include/simconfig.h
 # 看门狗（仿真侧防跑飞，详见下方 SIM_ARGS）：
 #   DOG - 连续多少拍没有指令退休就判定跑飞/卡死，默认 200000，0 关闭
 #   CYCLES - 程序总周期上限，默认 0（不限制）
@@ -42,6 +44,45 @@ CYCLES   ?= 0
 override TRACE := $(if $(filter 1,$(TRACE)),1,0)
 override PERF  := $(if $(filter 0,$(PERF)),0,1)
 override BATCH := $(if $(filter 0,$(BATCH)),0,1)
+
+# 仿真器功能开关（0/1）：默认值与语义见 simenv/include/simconfig.h
+#   make ITRACE=1 MTRACE=1 ... ；RT_CHECK=0 关掉运行期自检
+ITRACE     ?= 0
+MTRACE     ?= 0
+DTRACE     ?= 0
+FTRACE     ?= 0
+DIFFTEST   ?= 0
+WATCHPOINT ?= 0
+EXPR_TEST  ?= 0
+RT_CHECK   ?= 1
+# 未设置或传空值都按默认值处理（同上面的 TRACE/PERF/BATCH）
+override ITRACE     := $(if $(filter 1,$(ITRACE)),1,0)
+override MTRACE     := $(if $(filter 1,$(MTRACE)),1,0)
+override DTRACE     := $(if $(filter 1,$(DTRACE)),1,0)
+override FTRACE     := $(if $(filter 1,$(FTRACE)),1,0)
+override DIFFTEST   := $(if $(filter 1,$(DIFFTEST)),1,0)
+override WATCHPOINT := $(if $(filter 1,$(WATCHPOINT)),1,0)
+override EXPR_TEST  := $(if $(filter 1,$(EXPR_TEST)),1,0)
+override RT_CHECK   := $(if $(filter 0,$(RT_CHECK)),0,1)
+
+# 逐个 -D 给 C++（显式 0/1；配合 -Wundef，开关漏配会当场报错而不是静默失效）
+FEATURE_CFLAGS := -DSIM_ITRACE=$(ITRACE) -DSIM_MTRACE=$(MTRACE) -DSIM_DTRACE=$(DTRACE) \
+                  -DSIM_FTRACE=$(FTRACE) -DSIM_DIFFTEST=$(DIFFTEST) \
+                  -DSIM_WATCHPOINT=$(WATCHPOINT) -DSIM_EXPR_TEST=$(EXPR_TEST) \
+                  -DSIM_RT_CHECK=$(RT_CHECK)
+# 开关进 BUILD_VARIANT：切换开关不会误用旧 .o。
+# ⚠ 本变量会被拼进**目录名**，所以值里绝不能有空格：Makefile 里 "\"+换行 会被替换成一个空格，
+#   故下面每个开关各占一行、最后一行拼接，**不要用续行**。（踩过一次：BUILD_DIR 带空格后
+#   make 认不出目标 → “无需做任何事” → 静默不重建，跑的还是旧二进制）
+V_ITRACE := $(if $(filter 1,$(ITRACE)),-itrace,)
+V_MTRACE := $(if $(filter 1,$(MTRACE)),-mtrace,)
+V_DTRACE := $(if $(filter 1,$(DTRACE)),-dtrace,)
+V_FTRACE := $(if $(filter 1,$(FTRACE)),-ftrace,)
+V_DIFF   := $(if $(filter 1,$(DIFFTEST)),-diff,)
+V_WP     := $(if $(filter 1,$(WATCHPOINT)),-wp,)
+V_EXPR   := $(if $(filter 1,$(EXPR_TEST)),-exprtest,)
+V_NORT   := $(if $(filter 0,$(RT_CHECK)),-nort,)
+FEATURE_VARIANT := $(V_ITRACE)$(V_MTRACE)$(V_DTRACE)$(V_FTRACE)$(V_DIFF)$(V_WP)$(V_EXPR)$(V_NORT)
 
 VSRC_DIR    := $(NPC_ROOT)/vsrc/miniRV
 
@@ -62,10 +103,22 @@ endif
 # 带值的宏给 str(ISA-PLATFORM) 展开；PLATFORM_NPC / PLATFORM_SOC 只给 #if defined
 PLATFORM_CFLAGS += -DISA=$(ISA) -DPLATFORM=$(PLATFORM)
 
-# TRACE / PERF 改变编译结果，不同组合各用一套目录，切换时不会误用旧二进制
-BUILD_VARIANT := $(if $(filter 1,$(TRACE)),-trace,)$(if $(filter 0,$(PERF)),-noperf,)
+# TRACE / PERF / 功能开关改变编译结果，不同组合各用一套目录，切换时不会误用旧二进制
+BUILD_VARIANT := $(if $(filter 1,$(TRACE)),-trace,)$(if $(filter 0,$(PERF)),-noperf,)$(FEATURE_VARIANT)
 BUILD_DIR ?= $(NPC_ROOT)/build/$(PLATFORM)$(BUILD_VARIANT)
 OBJ_DIR   ?= $(BUILD_DIR)/obj
+
+# 防呆：BUILD_DIR 会被当成**目标名/目录名**用，值里一旦混进空格（比如 BUILD_VARIANT/FEATURE_VARIANT
+# 用了 "\"+换行 或 +=），make 就认不出目标 → 一路"无需做任何事" → **静默跳过重建**（跑的还是旧
+# 二进制，踩过一次）。宁可在解析期直接报错：
+sim_empty :=
+sim_space := $(sim_empty) $(sim_empty)
+ifeq ($(strip $(BUILD_DIR)),)
+$(error BUILD_DIR 为空："[$(BUILD_DIR)]" —— 检查 NPC_ROOT / PLATFORM / BUILD_VARIANT)
+endif
+ifneq ($(BUILD_DIR),$(subst $(sim_space),,$(BUILD_DIR)))
+$(error BUILD_DIR 里含空格："[$(BUILD_DIR)]" —— 检查 FEATURE_VARIANT/BUILD_VARIANT 是否用了 "\"+换行 或 +=)
+endif
 IMAGE_STEM = $(basename $(IMAGE))
 VCD_FILE  ?= $(if $(IMAGE),$(IMAGE_STEM).vcd,$(BUILD_DIR)/$(TOP).vcd)
 PERF_FILE ?= $(IMAGE_STEM).perf
@@ -106,7 +159,6 @@ VERILATOR_FLAGS += $(if $(filter 1,$(PERF)),+define+PERF,)
 
 # 仿真程序运行所依赖的头文件目录（源码已抽到 ysyx-workbench/simenv/）
 INC_PATH  := $(NPC_ROOT)/../simenv/include
-INC_PATH  += $(NEMU_HOME)/include/generated
 INC_PATH  += $(NVBOARD_HOME)/usr/include
 INCFLAGS  := $(addprefix -I,$(INC_PATH))
 
@@ -116,8 +168,10 @@ CXXFLAGS_COMMON := $(INCFLAGS) \
 	-DTOP_HEADER=V$(TOP).h \
 	-DTOP_ROOT_HEADER=V$(TOP)___024root.h \
 	$(PLATFORM_CFLAGS) \
-	$(if $(filter 1,$(TRACE)),-DCONFIG_WAVE,)  \
-	$(if $(filter 1,$(PERF)),-DCONFIG_PERF,)  \
+	-DSIM_WAVE=$(TRACE) \
+	-DSIM_PERF=$(PERF) \
+	$(FEATURE_CFLAGS) \
+	-Wundef \
 	-g
 
 # ysyx 提交追踪（保留，勿删 sim 里的 git_commit）
@@ -146,6 +200,8 @@ SIM_MAIN   := $(SIM_DIR)/sim_main.cpp
 SIM_SRCS := $(shell find $(SIM_DIR)/src -name '*.cpp' -o -name '*.c' 2>/dev/null | sort)
 SIM_SRCS := $(filter-out %/npc_sim_main.cpp $(SIM_DIR)/src/platform/%,$(SIM_SRCS))
 SIM_SRCS += $(SIM_DIR)/src/platform/$(PLATFORM).cpp
+# 头文件也要进依赖：否则改了 simenv/include/*.h（如 simconfig.h）会被"已是最新"放过，
+SIM_HDRS := $(shell find $(SIM_DIR)/include -name '*.h' -o -name '*.hpp' 2>/dev/null | sort)
 LDFLAGS_SIM := -lcapstone -lreadline -lhistory -ldl
 
 # NVBoard 只接在 SoC 的 GPIO/PS2/VGA 上
@@ -154,7 +210,7 @@ SIM_SRCS    += $(AUTO_BIND) $(NVBOARD_ARCHIVE)
 LDFLAGS_SIM += $(LDFLAGS)
 endif
 
-$(SIM_BIN): $(VSRCS) $(SIM_MAIN) $(SIM_SRCS)
+$(SIM_BIN): $(VSRCS) $(SIM_MAIN) $(SIM_SRCS) $(SIM_HDRS)
 	@mkdir -p $(OBJ_DIR)/$(MODULE) $(dir $@)
 	$(VERILATOR) $(VERILATOR_FLAGS) \
 		--exe $(SIM_MAIN) $(SIM_SRCS) \

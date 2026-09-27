@@ -55,22 +55,11 @@ void InstTracer::init_disasm() {
   cs_free_dl = reinterpret_cast<void (*)(cs_insn *, size_t)>(dlsym(dl_handle, "cs_free"));
   assert(cs_free_dl);
 
-  cs_arch arch = MUXDEF(CONFIG_ISA_x86,      CS_ARCH_X86,
-                   MUXDEF(CONFIG_ISA_mips32, CS_ARCH_MIPS,
-                   MUXDEF(CONFIG_ISA_riscv,  CS_ARCH_RISCV,
-                   MUXDEF(CONFIG_ISA_loongarch32r,  CS_ARCH_LOONGARCH, -1))));
+  // 仿真器只跑 RISC-V（riscv32e / riscv32）：不再跟着 NEMU 的 CONFIG_ISA_* 选架构
+  cs_arch arch = CS_ARCH_RISCV;
   cs_mode mode = CS_MODE_RISCV32;
 	int ret = cs_open_dl(arch, mode, &handle);
   assert(ret == CS_ERR_OK);
-
-#ifdef CONFIG_ISA_x86
-  cs_err (*cs_option_dl)(csh handle, cs_opt_type type, size_t value) = NULL;
-  cs_option_dl = reinterpret_cast<cs_err (*)(csh, cs_opt_type, size_t)>(dlsym(dl_handle, "cs_option"));
-  assert(cs_option_dl);
-
-  ret = cs_option_dl(handle, CS_OPT_SYNTAX, CS_OPT_SYNTAX_ATT);
-  assert(ret == CS_ERR_OK);
-#endif
 }
 
 void InstTracer::disassemble(char *str, int size, uint64_t pc, uint8_t *code, int nbyte) {

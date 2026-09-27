@@ -2,7 +2,11 @@
 #define __ISA_H__
 #include "common.h"
 
-#define NR_GPR MUXDEF(CONFIG_RVE, 16, 32)
+#if SIM_RVE
+#define NR_GPR 16
+#else
+#define NR_GPR 32
+#endif
 extern const char *rv32_reg_name[NR_GPR];
 
 typedef struct __attribute__((packed)) {

@@ -7,12 +7,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <assert.h>
-#include <autoconf.h>
 #include <inttypes.h>
-
-typedef uint32_t word_t;
-typedef uint32_t vaddr_t;
-typedef uint32_t paddr_t;
+// 仿真器编译期配置（开关/地址空间/ISA 参数）。
+// NPC/SoC 仿真器的行为（详见 README §5）。
+#include "simconfig.h"
 
 // utils.h
 #define ANSI_FG_BLACK   "\33[1;30m"
@@ -40,10 +38,10 @@ typedef uint32_t paddr_t;
     printf(__VA_ARGS__);
 
 
-// memory.h
-#define PMEM_LEFT  ((paddr_t)CONFIG_MBASE)
-#define PMEM_RIGHT ((paddr_t)CONFIG_MBASE + CONFIG_MSIZE - 1)
-#define RESET_VECTOR (PMEM_LEFT + CONFIG_PC_RESET_OFFSET)
+// memory.h（地址空间由 simconfig.h 的 SIM_MBASE/SIM_MSIZE 决定，不再跟 NEMU 走）
+#define PMEM_LEFT  ((paddr_t)SIM_MBASE)
+#define PMEM_RIGHT ((paddr_t)SIM_MBASE + SIM_MSIZE - 1)
+#define RESET_VECTOR (PMEM_LEFT + SIM_PC_RESET_OFFSET)
 
 
 // Log.h
@@ -58,8 +56,8 @@ typedef uint32_t paddr_t;
 #define Assert(cond, format, ...) \
   do { \
     if (!(cond)) { \
-      MUXDEF(CONFIG_TARGET_AM, printf(ANSI_FMT(format, ANSI_FG_RED) "\n", ## __VA_ARGS__), \
-        (fflush(stdout), fprintf(stderr, ANSI_FMT(format, ANSI_FG_RED) "\n", ##  __VA_ARGS__))); \
+      fflush(stdout); \
+      fprintf(stderr, ANSI_FMT(format, ANSI_FG_RED) "\n", ##  __VA_ARGS__); \
       assert(cond); \
     } \
   } while (0)
@@ -95,6 +93,29 @@ typedef uint32_t paddr_t;
 #define concat4(x, y, z, w) concat3(concat(x, y), z, w)
 #define concat5(x, y, z, v, w) concat4(concat(x, y), z, v, w)
 
+// =============================================================================
+// ⚠ 使用约定（本项目，S1 起）：判「开关是否打开」只允许 IFONE / IFZERO / #if
+// -----------------------------------------------------------------------------
+// 本项目的编译期开关全部显式定义为 0 或 1（见 simconfig.h 与 npc/Makefile），
+// 因此每个开关**永远处于「已定义」状态**（关掉时也是 -DSIM_XXX=0）。所以：
+//   ✅ 推荐 #if SIM_XXX / #if !SIM_XXX   （配合 -Wundef，宏名拼错会编译告警）
+//   ✅ 允许 IFONE(SIM_XXX, 开分支) / IFZERO(SIM_XXX, 关分支)  —— 判 ==1 / ==0
+//   ❌ 禁用 IFDEF / IFNDEF / MUXDEF / MUXNDEF / ISDEF / ISNDEF / isdef()
+//          —— 它们判的是「是否定义」，在本项目里恒为真
+// 禁用原因（三条都可自证）：
+//   1) 开关恒「已定义」→ IFDEF/MUXDEF 在本项目里**恒真**：`make ITRACE=0` 会无声失效
+//      （自证：`gcc -DSIM_ITRACE=0` 时 ISDEF(SIM_ITRACE) 仍是 1，IFDEF 分支照旧保留）。
+//      NEMU 那边之所以成立，是因为它的 Kconfig 只把打开的项写进 autoconf.h、关闭的项不写
+//      （如 nemu/include/generated/autoconf.h 里并没有 CONFIG_ITRACE）；simenv 不是这个模型。
+//   2) MUXDEF 靠宏拼接（__P_DEF_* + CHOOSE2nd）判定：宏名拼错会被当成「未定义」而**静默
+//      走 else 分支**，-Wundef 管不到；`#if SIM_XXX` 则会被 -Wundef 直接点出来
+//      （这正是 README §5.1(b)「幽灵开关」事故的同一根因）。
+//   3) MUXDEF(m, X, Y) 的 X/Y 里若出现顶层逗号会破坏判定（MUX_WITH_COMMA 名字的由来）。
+// 这几个宏仍保留在此，是给「表达式位置选值」用的，例如：
+//   const char *s = IFONE(SIM_ITRACE, "y", "n");     // 比 #if 需要写两遍更省事
+// 但**新增/改动的代码不要再用 ❌ 那一排**。
+// =============================================================================
+
 // macro testing
 // See https://stackoverflow.com/questions/26099745/test-if-preprocessor-symbol-is-defined-inside-macro
 #define CHOOSE2nd(a, b, ...) b
@@ -106,35 +127,35 @@ typedef uint32_t paddr_t;
 #define __P_ONE_1  X,
 #define __P_ZERO_0 X,
 // define some selection functions based on the properties of BOOLEAN macro
-#define MUXDEF(macro, X, Y)  MUX_MACRO_PROPERTY(__P_DEF_, macro, X, Y)
-#define MUXNDEF(macro, X, Y) MUX_MACRO_PROPERTY(__P_DEF_, macro, Y, X)
-#define MUXONE(macro, X, Y)  MUX_MACRO_PROPERTY(__P_ONE_, macro, X, Y)
-#define MUXZERO(macro, X, Y) MUX_MACRO_PROPERTY(__P_ZERO_,macro, X, Y)
+#define MUXDEF(macro, X, Y)  MUX_MACRO_PROPERTY(__P_DEF_, macro, X, Y)      // [禁用] 判「是否定义」，见上方约定
+#define MUXNDEF(macro, X, Y) MUX_MACRO_PROPERTY(__P_DEF_, macro, Y, X)      // [禁用] 判「是否定义」，见上方约定
+#define MUXONE(macro, X, Y)  MUX_MACRO_PROPERTY(__P_ONE_, macro, X, Y)      // [允许] 判 ==1
+#define MUXZERO(macro, X, Y) MUX_MACRO_PROPERTY(__P_ZERO_,macro, X, Y)      // [允许] 判 ==0
 
 // test if a boolean macro is defined
-#define ISDEF(macro) MUXDEF(macro, 1, 0)
+#define ISDEF(macro) MUXDEF(macro, 1, 0)                                    // [禁用] 判「是否定义」，见上方约定
 // test if a boolean macro is undefined
-#define ISNDEF(macro) MUXNDEF(macro, 1, 0)
+#define ISNDEF(macro) MUXNDEF(macro, 1, 0)                                  // [禁用] 判「是否定义」，见上方约定
 // test if a boolean macro is defined to 1
-#define ISONE(macro) MUXONE(macro, 1, 0)
+#define ISONE(macro) MUXONE(macro, 1, 0)                                    // [允许] 判 ==1
 // test if a boolean macro is defined to 0
-#define ISZERO(macro) MUXZERO(macro, 1, 0)
+#define ISZERO(macro) MUXZERO(macro, 1, 0)                                  // [允许] 判 ==0
 // test if a macro of ANY type is defined
 // NOTE1: it ONLY works inside a function, since it calls `strcmp()`
 // NOTE2: macros defined to themselves (#define A A) will get wrong results
-#define isdef(macro) (strcmp("" #macro, "" str(macro)) != 0)
+#define isdef(macro) (strcmp("" #macro, "" str(macro)) != 0)                // [禁用] 判「是否定义」，见上方约定
 
 // simplification for conditional compilation
 #define __IGNORE(...)
 #define __KEEP(...) __VA_ARGS__
 // keep the code if a boolean macro is defined
-#define IFDEF(macro, ...) MUXDEF(macro, __KEEP, __IGNORE)(__VA_ARGS__)
+#define IFDEF(macro, ...) MUXDEF(macro, __KEEP, __IGNORE)(__VA_ARGS__)      // [禁用] 判「是否定义」，见上方约定
 // keep the code if a boolean macro is undefined
-#define IFNDEF(macro, ...) MUXNDEF(macro, __KEEP, __IGNORE)(__VA_ARGS__)
+#define IFNDEF(macro, ...) MUXNDEF(macro, __KEEP, __IGNORE)(__VA_ARGS__)    // [禁用] 判「是否定义」，见上方约定
 // keep the code if a boolean macro is defined to 1
-#define IFONE(macro, ...) MUXONE(macro, __KEEP, __IGNORE)(__VA_ARGS__)
+#define IFONE(macro, ...) MUXONE(macro, __KEEP, __IGNORE)(__VA_ARGS__)      // [允许] 判 ==1
 // keep the code if a boolean macro is defined to 0
-#define IFZERO(macro, ...) MUXZERO(macro, __KEEP, __IGNORE)(__VA_ARGS__)
+#define IFZERO(macro, ...) MUXZERO(macro, __KEEP, __IGNORE)(__VA_ARGS__)    // [允许] 判 ==0
 
 // functional-programming-like macro (X-macro)
 // apply the function `f` to each element in the container `c`
@@ -169,17 +190,31 @@ typedef uint32_t paddr_t;
 
 
 // common.h
-#if CONFIG_MBASE + CONFIG_MSIZE > 0x100000000ul
+// pmem 越过 4GB 时物理地址需要 64 位（当前两平台都是 0x80000000 + 128MB，不会触发）
+#if (SIM_MBASE + SIM_MSIZE) > 0x100000000ull
 #define PMEM64 1
+#else
+#define PMEM64 0
 #endif
 
-typedef MUXDEF(CONFIG_ISA64, uint64_t, uint32_t) word_t;
-typedef MUXDEF(CONFIG_ISA64, int64_t, int32_t)  sword_t;
-#define FMT_WORD MUXDEF(CONFIG_ISA64, "0x%016" PRIx64, "0x%08" PRIx32)
+#if SIM_ISA64
+typedef uint64_t word_t;
+typedef int64_t  sword_t;
+#define FMT_WORD "0x%016" PRIx64
+#else
+typedef uint32_t word_t;
+typedef int32_t  sword_t;
+#define FMT_WORD "0x%08" PRIx32
+#endif
 
 typedef word_t vaddr_t;
-typedef MUXDEF(PMEM64, uint64_t, uint32_t) paddr_t;
-#define FMT_PADDR MUXDEF(PMEM64, "0x%016" PRIx64, "0x%08" PRIx32)
+#if PMEM64
+typedef uint64_t paddr_t;
+#define FMT_PADDR "0x%016" PRIx64
+#else
+typedef uint32_t paddr_t;
+#define FMT_PADDR "0x%08" PRIx32
+#endif
 typedef uint16_t ioaddr_t;
 
 

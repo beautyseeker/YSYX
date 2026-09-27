@@ -6,19 +6,18 @@ void init_rand();
 void init_log(const char *log_file);
 void init_mem();
 void init_difftest(char *ref_so_file, long img_size, int port);
-void init_device();
 void init_sdb();
 void init_disasm();
 void init_elf(const char *filename);
 void sdb_mainloop();
-long platform_load_img(const char *path);
 
 
 static void welcome() {
-  Log("Trace: %s", MUXDEF(CONFIG_TRACE, ANSI_FMT("ON", ANSI_FG_GREEN), ANSI_FMT("OFF", ANSI_FG_RED)));
-  IFDEF(CONFIG_TRACE, Log("If trace is enabled, a log file will be generated "
-        "to record the trace. This may lead to a large log file. "
-        "If it is not necessary, you can disable it in menuconfig"));
+#if SIM_ITRACE
+  Log("Instruction trace: %s", ANSI_FMT("ON", ANSI_FG_GREEN));
+#else
+  Log("Instruction trace: %s", ANSI_FMT("OFF", ANSI_FG_RED));
+#endif
   Log("Build time: %s, %s", __TIME__, __DATE__);
   printf("Welcome to %s!\n", ANSI_FMT(str(ISA-PLATFORM), ANSI_FG_YELLOW ANSI_BG_RED));
   printf("For help, type \"help\"\n");
@@ -69,7 +68,9 @@ void print_watchdog_state(Simlator* cpu, const char* reason) {
            stat->inst_nr, stat->cycle_nr);
     printf(ANSI_FMT("[Watchdog] tune the threshold with STALL=<cycles> (0 = off) / CYCLES=<cycles>", ANSI_FG_RED) "\n");
     isa_reg_display();
-    IFDEF(CONFIG_ITRACE, cpu->itracer->print_irring());
+#if SIM_ITRACE
+    cpu->itracer->print_irring();
+#endif
     exit(-1);
 }
 
@@ -87,7 +88,7 @@ static long load_img() {
     return 4096; // built-in image size
   }
 
-  long size = platform_load_img(img_file);
+  long size = Simlator::instance->load_image(img_file);   // 转投 IDut::load_image
   Log("The image is %s, size = %ld", img_file, size);
   return size;
 }
@@ -147,9 +148,6 @@ void init_monitor(int argc, char *argv[]) {
   /* Initialize memory. */
   init_mem();
 
-  /* Initialize devices. */
-  // IFDEF(CONFIG_DEVICE, init_device());
-
   /* Perform ISA dependent initialization. */
   // init_isa();
 
@@ -166,11 +164,14 @@ void init_monitor(int argc, char *argv[]) {
   /* Initialize the simple debugger. */
   init_sdb();
 
-  IFDEF(CONFIG_ITRACE, {
-    Simlator::instance->itracer->init_disasm();
-  });
+#if SIM_ITRACE
+  Simlator::instance->itracer->init_disasm();
+#endif
 
-  // IFDEF(CONFIG_FTRACE, init_elf(elf_file));
+  // 函数 trace 未在仿真器里实现（保留了 --elf 解析，将来做 FTRACE 时接上）
+  // #if SIM_FTRACE
+  // init_elf(elf_file);
+  // #endif
 
   /* Display welcome message. */
   welcome();

@@ -1,12 +1,13 @@
-#include "dut_top.h"
+#include "dut_top.h"        // 只为打印顶层名（DUT_TOP_TOSTRING(TOP_NAME)）
 #include "Simlator.hpp"
 
 void init_monitor(int argc, char *argv[]);
 
 int main(int argc, char **argv) {
-    Verilated::commandArgs(argc, argv);
-    DutTop* top = new DutTop;
-    auto cpu = Simlator(top);
+    // 装配点：这里知道"选哪个平台"（其余平台细节都在 src/platform/<平台>.cpp 适配器里）。
+    // Verilated::commandArgs() 也由适配器负责调用。
+    IDut* dut = dut_create(argc, argv);
+    auto cpu = Simlator(dut);
     cpu.init(argc, argv);
     printf("%s initialized.\n", DUT_TOP_TOSTRING(TOP_NAME));
     init_monitor(argc, argv);

@@ -2,7 +2,6 @@
 #include "npc.h"
 #include "monitor.h"
 #include "isa.h"
-#include "platform.h"
 #include <cstring>
 #include <cstdlib>
 #include <csignal>
@@ -31,18 +30,18 @@ static void sim_atexit_report() {
 void Simlator::perf_report() {
     if (finalized) return;
     finalized = true;
-#ifdef CONFIG_PERF
+#if SIM_PERF
     const char *path = std::getenv("PERF_FILE");
     FILE *fp = (path && path[0]) ? fopen(path, "w+") : nullptr;
     if (fp == nullptr) {
-        top->final();
+        dut->final();
         return;
     }
     // $display 直接写 stdout，final 期间把 fd 1 指向文件，结束后再回显到终端
     fflush(stdout);
     int saved = dup(STDOUT_FILENO);
     dup2(fileno(fp), STDOUT_FILENO);
-    top->final();
+    dut->final();
     fflush(stdout);
     dup2(saved, STDOUT_FILENO);
     close(saved);
@@ -54,22 +53,21 @@ void Simlator::perf_report() {
     fclose(fp);
     printf("perf report saved to %s\n", path);
 #else
-    top->final();
+    dut->final();
 #endif
 }
 
 void Simlator::close_wave() {
-    IFDEF(CONFIG_WAVE, {
-        if (tfp) {
-            tfp->close();
-            delete tfp;
-            tfp = nullptr;
-            printf("waveform saved to %s\n", config->vcd_path.c_str());
-        }
-    });
+#if SIM_WAVE
+    if (wave_opened) {
+        dut->wave_off();
+        wave_opened = false;
+        printf("waveform saved to %s\n", config->vcd_path.c_str());
+    }
+#endif
 }
 
-#ifdef CONFIG_RVE
+#if SIM_RVE
 const char *rv32_reg_name[] = {
   "$0", "ra", "sp", "gp", "tp", "t0", "t1", "t2",
   "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5"
@@ -85,53 +83,74 @@ const char *rv32_reg_name[] = {
 
 Simlator* Simlator::instance = nullptr;
 
-Simlator::Simlator(DutTop* NPC) :
-    top(NPC), sim_state(STOP) {
+// -----------------------------------------------------------------------------
+// DPI 钩子（core 侧实现）：src/memory/pmem.cpp 的 extern "C" 外壳只做转投，这里决定策略
+// （打印 trap 状态、置仿真状态、退出）。ctx 就是本对象，见 DutHooks（core/IDut.hpp）。
+// -----------------------------------------------------------------------------
+static void hook_fatal_trap(void *ctx, paddr_t addr, paddr_t mapped_addr) {
+    auto cpu = static_cast<Simlator*>(ctx);
+    print_trap_state(cpu, -1);
+    SIMERROR("%s Memory access error at address: 0x%08x, mapped address: 0x%08x\n",
+             cpu->get_img_name(), (uint32_t)addr, (uint32_t)mapped_addr);
+    cpu->set_state(SimState::ABORT);
+    exit(-1);
+}
+
+static void hook_ebreak_exit(void *ctx) {
+    auto cpu = static_cast<Simlator*>(ctx);
+    // ebreak：a0(x10) 是退出码（沿用 S2 前 handle_sys_brk 的语义）
+    print_trap_state(cpu, (int)cpu->get_gpr(10));
+    cpu->set_state(SimState::END);
+}
+
+Simlator::Simlator(IDut* DUT) :
+    sim_state(STOP), dut(DUT) {
     statistic = new CPU_Statistic();
     statistic->reset();
-    statistic->sim_tick = 0;
     config = new CPU_Config();
     dut_data = new DUT_data();
     npc_state = new NPC_State();
-    IFDEF(CONFIG_ITRACE, itracer = new InstTracer());
-    IFDEF(CONFIG_WAVE, {
-        Verilated::traceEverOn(true);
-        tfp = new VerilatedVcdC;
-        top->trace(tfp, 99);
-        config->vcd_path = std::getenv("VCD_FILE") ? std::getenv("VCD_FILE") : "waveform.vcd";
-        tfp->open(config->vcd_path.c_str());
-    });
+#if SIM_ITRACE
+    itracer = new InstTracer();
+#endif
+#if SIM_WAVE
+    // 波形的 trace/dump 由适配器实现（IDut::wave_on/wave_off），引擎只决定路径与时机
+    config->vcd_path = std::getenv("VCD_FILE") ? std::getenv("VCD_FILE") : "waveform.vcd";
+    dut->wave_on(config->vcd_path.c_str());
+    wave_opened = true;
+#endif
+    DutHooks hooks;
+    hooks.ctx = this;
+    hooks.fatal_trap = hook_fatal_trap;
+    hooks.ebreak_exit = hook_ebreak_exit;
+    dut_hooks_install(hooks);
     instance = this;
 }
 
 Simlator::~Simlator() {
     close_wave();
+    dut_hooks_install(DutHooks());   // 钩子里存着 this，先解绑再析构
     delete statistic;
     delete config;
     delete dut_data;
     delete npc_state;
-    IFDEF(CONFIG_ITRACE, delete itracer);
+#if SIM_ITRACE
+    delete itracer;
+#endif
     instance = nullptr;
 }
 
+// 时钟翻转与波形 dump 都在适配器里（IDut::tick）；VCD 时间戳由适配器自己逐半沿递增
 void Simlator::clock_tick(uint64_t n) {
-    for (uint64_t i = 0; i < n; ++i) {
-        top->clock = 1; top->eval();
-        IFDEF(CONFIG_WAVE, if (tfp) tfp->dump(statistic->sim_tick));
-        statistic->sim_tick++;
-        top->clock = 0; top->eval();
-        platform_tick();
-        IFDEF(CONFIG_WAVE, if (tfp) tfp->dump(statistic->sim_tick));
-        statistic->sim_tick++;
-    }
+    dut->tick(n);
 }
 
 void Simlator::init(int argc, char **argv) {
     config->parse(argc, argv);
-    // 不在这里 reset：等 init_monitor→platform_load_img 装好镜像后再复位
+    // 不在这里 reset：等 init_monitor→load_image 装好镜像后再复位
     init_DUT_state();
-    platform_init(top);
-    // SDL_Init 会接管 SIGINT/SIGTERM，必须在 platform_init 之后再装自己的处理函数
+    // 板级初始化（SoC: nvboard_bind_all_pins + nvboard_init）已在 dut_create() 里做完；
+    // SDL_Init 会接管 SIGINT/SIGTERM，所以自己的信号处理函数仍必须在那之后安装
     std::signal(SIGINT, sim_signal_handler);
     std::signal(SIGTERM, sim_signal_handler);
     std::atexit(sim_atexit_report);
@@ -155,13 +174,19 @@ void Simlator::execute(uint64_t n) {
     for (uint64_t i = 0; i < n && sim_state == RUNNING && !sim_signal; ++i) {
         // fire 在提交沿之前为高：本拍上升沿才会写回 GPR / 更新 PC。
         // 必须先采样再 clock，提交后再做 DiffTest。
-        bool inst_valid = !in_reset() && get_fire();
-        vaddr_t commit_pc = get_pc();
-        vaddr_t commit_next_pc = get_pc_next();
-        uint32_t commit_inst = get_inst();
+        dut->sample(snap);
+        bool inst_valid = !snap.in_reset && snap.fire;
+        vaddr_t commit_pc = snap.pc;
+        vaddr_t commit_next_pc = snap.next_pc;
+        uint32_t commit_inst = snap.inst;
+        // 这三个量只在 difftest / ITRACE 打开时被消费（S2 前也是这样）；关掉时显式"已读"，
+        // 免得 -Wall 下出现 unused-variable
+        (void)commit_pc; (void)commit_next_pc; (void)commit_inst;
 
         clock_tick(1);
         statistic->cycle_nr++;
+        // 边沿后的核状态：看门狗打印与 npc_state 用（寄存器堆不在这里采，见 get_gpr/update_DUT_state）
+        dut->sample(snap);
 
         if (inst_valid) {
             statistic->inst_nr++;
@@ -185,32 +210,32 @@ void Simlator::execute(uint64_t n) {
             print_watchdog_state(this, wd_hit);  // 打印诊断信息后退出，不再返回
         }
 
-        IFDEF(CONFIG_DIFFTEST, {
-            if (inst_valid) {
-                update_DUT_state();
-                difftest_step(commit_pc, commit_next_pc);
-            }
-        });
+#if SIM_DIFFTEST
+        if (inst_valid) {
+            update_DUT_state();
+            difftest_step(commit_pc, commit_next_pc);
+        }
+#endif
 
-        IFDEF(CONFIG_WATCHPOINT, {
-            if (inst_valid) {
-                wp_scan_wp();
-            }
-        });
+#if SIM_WATCHPOINT
+        if (inst_valid) {
+            wp_scan_wp();
+        }
+#endif
 
-        IFDEF(CONFIG_ITRACE, {
-            if (inst_valid) {
-                char asm_str[128];
-                itracer->disassemble(asm_str, sizeof(asm_str), commit_pc, (uint8_t*)&commit_inst, 4);
-                snprintf(npc_state->logbuf, sizeof(npc_state->logbuf),
-                ANSI_FG_BLUE "[cycle=%lu] [inst_nr=%lu] [PC=0x%08x] inst: %08x %s\n" ANSI_NONE,
-                statistic->cycle_nr, statistic->inst_nr, commit_pc, commit_inst, asm_str);
-                printf("%s", npc_state->logbuf);
-                itracer->push_irring(npc_state->logbuf);
-            }
-        });
-        npc_state->current_pc = get_pc();
-        npc_state->next_pc = get_pc_next();
+#if SIM_ITRACE
+        if (inst_valid) {
+            char asm_str[128];
+            itracer->disassemble(asm_str, sizeof(asm_str), commit_pc, (uint8_t*)&commit_inst, 4);
+            snprintf(npc_state->logbuf, sizeof(npc_state->logbuf),
+            ANSI_FG_BLUE "[cycle=%lu] [inst_nr=%lu] [PC=0x%08x] inst: %08x %s\n" ANSI_NONE,
+            statistic->cycle_nr, statistic->inst_nr, commit_pc, commit_inst, asm_str);
+            printf("%s", npc_state->logbuf);
+            itracer->push_irring(npc_state->logbuf);
+        }
+#endif
+        npc_state->current_pc = snap.pc;
+        npc_state->next_pc = snap.next_pc;
     }
     sim_in_execute = 0;
     if (sim_signal) {
@@ -244,12 +269,8 @@ void InstTracer::print_irring() {
 extern uint64_t get_time_internal();
 bool Simlator::reset() {
     sim_state = RUNNING;
-    // 两个平台的顶层都是 clock + 高有效 reset
-    top->reset = 1;
-    clock_tick(15);
-    platform_reset_pins(top);
-    top->reset = 0;
-    clock_tick(15);
+    // 复位时序（保持拍数 + 引脚默认值）由适配器实现：两个平台的顶层都是 clock + 高有效 reset
+    dut->reset_sequence();
     statistic->reset();
     idle_cycles = 0;
     statistic->boot_time = get_time_internal();
@@ -273,7 +294,8 @@ word_t Simlator::get_gpr(int idx) const {
         SIMERROR("Invalid GPR index: %d\n", idx);
         return 0xdeadbeef;
     }
-    return DUT_CPU_SIG(top->rootp, gpr)[idx];
+    dut->sample_regs(snap);     // 寄存器堆只在需要时采（边沿之后）
+    return snap.gpr[idx];
 }
 
 word_t Simlator::get_gpr(const char *name) const {
@@ -291,20 +313,24 @@ word_t Simlator::get_gpr(const char *name) const {
 
 void Simlator::init_DUT_state() {
     memset(dut_data, 0, sizeof(DUT_data));
-    dut_data->pc = get_pc();
+    dut->sample(snap);
+    dut_data->pc = snap.pc;
 }
 
 void Simlator::update_DUT_state() {
+    dut->sample(snap);
+    dut->sample_regs(snap);
     for (int i = 0; i < NR_GPR; i++) {
-        dut_data->gpr[i] = get_gpr(i);
+        dut_data->gpr[i] = snap.gpr[i];
     }
-    dut_data->pc = get_pc();
+    dut_data->pc = snap.pc;
 }
 
 void Simlator::init_NPC_state() {
     npc_state->state = sim_state;
-    npc_state->current_pc = get_pc();
-    npc_state->next_pc = get_pc_next();
+    dut->sample(snap);
+    npc_state->current_pc = snap.pc;
+    npc_state->next_pc = snap.next_pc;
 }
 
 word_t Simlator::mem_read(vaddr_t addr, int len) {

@@ -34,7 +34,7 @@ using intr_t   = void (*)(uint64_t);
 using init_t   = void (*)(int);
 extern uint8_t* guest_to_host(paddr_t addr);
 
-#ifdef CONFIG_DIFFTEST
+#if SIM_DIFFTEST
 Simlator* cpu = nullptr;
 
 struct DiffTestMode {
