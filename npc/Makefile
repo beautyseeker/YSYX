@@ -15,21 +15,29 @@
 # 以本 Makefile 所在目录为工程根，避免空的 NPC_HOME 环境变量干扰
 NPC_ROOT    := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
+ARCHS = $(basename $(notdir $(shell ls $(AM_HOME)/scripts/*.mk)))
+ifeq ($(filter $(ARCHS), $(ARCH)), )
+  $(error Expected $$ARCH in {$(ARCHS)}, Got "$(ARCH)")
+endif
+
+ARCH_SPLIT = $(subst -, ,$(ARCH))
+ISA        = $(word 1,$(ARCH_SPLIT))
+PLATFORM   = $(word 2,$(ARCH_SPLIT))
+
 # 仿真平台：
 #   npc - 核 + 简易 Xbar/RAM/UART，快速验证正确性与核内性能（默认）
 #   soc - 核接入 ysyxSoC，含 MROM/FLASH/PSRAM/SDRAM 等真实外设时序
-PLATFORM ?= npc
-ifeq ($(filter $(PLATFORM),npc soc),)
-$(error PLATFORM must be npc or soc, got '$(PLATFORM)')
-endif
 
 IMAGE    ?=
-CYCLES   ?= 10000
+CYCLES   ?= 0
 
 # 运行选项（1 开 / 0 关）：
 #   TRACE - dump VCD 波形到 $(IMAGE 去后缀).vcd，默认关闭
 #   PERF  - 编入 RTL 性能计数器，结束时打印并保存到 $(IMAGE 去后缀).perf，默认开启
 #   BATCH - 启动后直接运行，不进入 sdb 交互，默认开启
+# 看门狗（仿真侧防跑飞，详见下方 SIM_ARGS）：
+#   DOG - 连续多少拍没有指令退休就判定跑飞/卡死，默认 200000，0 关闭
+#   CYCLES - 程序总周期上限，默认 0（不限制）
 # 未设置或传空值（如 AM 转发的 TRACE=）都按默认值处理
 override TRACE := $(if $(filter 1,$(TRACE)),1,0)
 override PERF  := $(if $(filter 0,$(PERF)),0,1)
@@ -37,7 +45,7 @@ override BATCH := $(if $(filter 0,$(BATCH)),0,1)
 
 VSRC_DIR    := $(NPC_ROOT)/vsrc/miniRV
 
-ifeq ($(PLATFORM),soc)
+ifeq ($(PLATFORM),SoC)
 MODULE        := ysyxSoCFull
 TOP           := ysyxSoCFull
 VSRC_DIR      += $(NPC_ROOT)/../ysyxSoC/perip $(NPC_ROOT)/../ysyxSoC/build/
@@ -51,6 +59,8 @@ VSRCS_EXCLUDE := SimpleBus_if.sv
 PLATFORM_VFLAGS :=
 PLATFORM_CFLAGS := -DPLATFORM_NPC
 endif
+# 带值的宏给 str(ISA-PLATFORM) 展开；PLATFORM_NPC / PLATFORM_SOC 只给 #if defined
+PLATFORM_CFLAGS += -DISA=$(ISA) -DPLATFORM=$(PLATFORM)
 
 # TRACE / PERF 改变编译结果，不同组合各用一套目录，切换时不会误用旧二进制
 BUILD_VARIANT := $(if $(filter 1,$(TRACE)),-trace,)$(if $(filter 0,$(PERF)),-noperf,)
@@ -139,7 +149,7 @@ SIM_SRCS += $(SIM_DIR)/src/platform/$(PLATFORM).cpp
 LDFLAGS_SIM := -lcapstone -lreadline -lhistory -ldl
 
 # NVBoard 只接在 SoC 的 GPIO/PS2/VGA 上
-ifeq ($(PLATFORM),soc)
+ifeq ($(PLATFORM),SoC)
 SIM_SRCS    += $(AUTO_BIND) $(NVBOARD_ARCHIVE)
 LDFLAGS_SIM += $(LDFLAGS)
 endif
@@ -160,7 +170,13 @@ $(SIM_BIN): $(VSRCS) $(SIM_MAIN) $(SIM_SRCS)
 # 仿真程序启动参数
 # =============================================================================
 DIFF_SO  ?=
-SIM_ARGS  = $(IMAGE)
+# 看门狗（仿真侧防跑飞）：
+#   DOG=N  连续 N 拍没有指令退休就判定跑飞/卡死，0 = 关闭（默认 200000 拍）
+#   CYCLES=N 程序总周期上限，0 = 不限制（默认 0）
+# 这两个 KEY=value 必须排在 IMAGE 之前，否则会被仿真器当成镜像路径
+SIM_ARGS  = $(if $(DOG),DOG=$(DOG),)
+SIM_ARGS += $(if $(CYCLES),CYCLES=$(CYCLES),)
+SIM_ARGS += $(IMAGE)
 SIM_ARGS += $(if $(DIFF_SO),$(if $(wildcard $(DIFF_SO)),--diff=$(DIFF_SO),),)
 SIM_ARGS += $(if $(filter 1,$(BATCH)),--batch,)
 # npc 平台 RAM 在 AR/AW 握手后额外等待的周期数（默认 0）

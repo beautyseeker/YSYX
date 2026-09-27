@@ -20,7 +20,7 @@ static void welcome() {
         "to record the trace. This may lead to a large log file. "
         "If it is not necessary, you can disable it in menuconfig"));
   Log("Build time: %s, %s", __TIME__, __DATE__);
-  printf("Welcome to %s!\n", ANSI_FMT(str(RV32-NPC), ANSI_FG_YELLOW ANSI_BG_RED));
+  printf("Welcome to %s!\n", ANSI_FMT(str(ISA-PLATFORM), ANSI_FG_YELLOW ANSI_BG_RED));
   printf("For help, type \"help\"\n");
 }
 
@@ -58,6 +58,20 @@ void print_trap_state(Simlator* cpu, int state) {
     }
 }
 
+void print_watchdog_state(Simlator* cpu, const char* reason) {
+    cpu->set_state(SimState::ABORT);
+    /* RTL 的 final 块在 exit() 之后不会被执行，性能报告要在这里先跑掉 */
+    cpu->perf_report();
+    auto stat = cpu->get_statistic();
+    printf(ANSI_FMT("\n[Watchdog] %s stopped at PC=0x%08x: %s", ANSI_FG_RED) "\n",
+           cpu->get_img_name(), cpu->get_pc(), reason);
+    printf(ANSI_FMT("[Watchdog] %lu inst / %lu cycles executed, the program may run away or hang", ANSI_FG_RED) "\n",
+           stat->inst_nr, stat->cycle_nr);
+    printf(ANSI_FMT("[Watchdog] tune the threshold with STALL=<cycles> (0 = off) / CYCLES=<cycles>", ANSI_FG_RED) "\n");
+    isa_reg_display();
+    IFDEF(CONFIG_ITRACE, cpu->itracer->print_irring());
+    exit(-1);
+}
 
 void sdb_set_batch_mode();
 

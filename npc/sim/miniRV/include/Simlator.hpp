@@ -13,6 +13,10 @@
 // 仿真状态定义（保持与 SDB 同步）
 enum SimState { RUNNING, STOP, ABORT, QUIT, END };
 
+// 看门狗默认阈值：连续多少个周期没有指令退休，就认为程序跑飞或核/总线卡死
+// 合法访存的等待最坏只有几百拍（XIP 读 FLASH 平均 287 拍），这里留了约 3 个数量级余量
+#define WATCHDOG_STALL_CYCLES 200000
+
 struct NPC_State {
     SimState state;
     vaddr_t halt_pc;
@@ -59,7 +63,8 @@ struct CPU_Statistic
 struct CPU_Config {
     std::string img_path;
     std::string vcd_path;
-    int cycle_max = 0;
+    int cycle_max = 0;                          // CYCLES=n: 总周期上限，0 = 不限制
+    uint64_t stall_max = WATCHDOG_STALL_CYCLES; // STALL=n: 连续无指令退休的周期上限，0 = 关闭
     uint64_t load_inst_num = 0;
 
     inline void parse(int argc, char **argv) {
@@ -68,6 +73,8 @@ struct CPU_Config {
                 img_path = argv[i];
             } else if (strncmp(argv[i], "CYCLES=", 7) == 0) {
                 cycle_max = atoi(argv[i] + 7);
+            } else if (strncmp(argv[i], "DOG=", 6) == 0) {
+                stall_max = strtoull(argv[i] + 6, nullptr, 10);
             } else if (strncmp(argv[i], "VCD=", 4) == 0) {
                 vcd_path = argv[i] + 4;
             }
@@ -113,6 +120,7 @@ private:
     CPU_Config* config;
     SimState sim_state;
     bool finalized = false;
+    uint64_t idle_cycles = 0;   // 距上一次指令退休已经过去的周期数，看门狗判定用
 
     void clock_tick(uint64_t n);
 

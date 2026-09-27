@@ -21,5 +21,5 @@ typedef TOP_NAME DutTop;
 #define DUT_CPU_SIG(rootp, sig) \
     ((rootp)->TopMiniRV__DOT__cpu__DOT__##sig)
 #else
-#error "PLATFORM_NPC or PLATFORM_SOC must be defined by Makefile"
+#error "PLATFORM CFLAGS must be defined by Makefile"
 #endif

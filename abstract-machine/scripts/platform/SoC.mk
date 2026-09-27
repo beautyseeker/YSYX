@@ -1,3 +1,5 @@
+# ************ SoC平台镜像构建脚本 **************** #
+
 AM_SRCS := $(patsubst $(AM_HOME)/am/src/%,%,\
              $(wildcard $(AM_HOME)/am/src/riscv/SoC/*.c \
                         $(AM_HOME)/am/src/riscv/SoC/*.S))
@@ -19,7 +21,7 @@ image: image-dep
 	@$(OBJCOPY) -S --set-section-flags .bss=alloc,contents -O binary $(IMAGE).elf $(IMAGE).bin
 
 run: insert-arg
-	$(MAKE) -C $(NPC_HOME) PLATFORM=soc TRACE=$(TRACE)\
+	$(MAKE) -C $(NPC_HOME) ARCH=$(ARCH) TRACE=$(TRACE)\
 	PERF=$(PERF) BATCH=$(BATCH) IMAGE=$(IMAGE).bin \
 	MEM_LATENCY=$(MEM_LATENCY) \
 	sim

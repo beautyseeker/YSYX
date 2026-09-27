@@ -1,5 +1,6 @@
 #include "Simlator.hpp"
 #include "npc.h"
+#include "monitor.h"
 #include "isa.h"
 #include "platform.h"
 #include <cstring>
@@ -166,6 +167,24 @@ void Simlator::execute(uint64_t n) {
             statistic->inst_nr++;
         }
 
+        /* ---- 看门狗：防止程序跑飞后仿真无限推进 ----
+         * 1) 连续 stall_max 拍没有指令退休：核内状态机卡死、总线无响应，或非法指令空转
+         * 2) 总周期超过 cycle_max（可选，CYCLES=n）：还在退休指令但已经跑飞（如死循环）
+         */
+        idle_cycles = inst_valid ? 0 : idle_cycles + 1;
+        char wd_reason[128];
+        const char* wd_hit = nullptr;
+        if (config->stall_max != 0 && idle_cycles >= config->stall_max) {
+            snprintf(wd_reason, sizeof(wd_reason), "no instruction committed in the last %lu cycles", idle_cycles);
+            wd_hit = wd_reason;
+        } else if (config->cycle_max != 0 && statistic->cycle_nr >= (uint64_t)config->cycle_max) {
+            snprintf(wd_reason, sizeof(wd_reason), "cycle budget CYCLES=%d exceeded", config->cycle_max);
+            wd_hit = wd_reason;
+        }
+        if (wd_hit != nullptr) {
+            print_watchdog_state(this, wd_hit);  // 打印诊断信息后退出，不再返回
+        }
+
         IFDEF(CONFIG_DIFFTEST, {
             if (inst_valid) {
                 update_DUT_state();
@@ -232,6 +251,7 @@ bool Simlator::reset() {
     top->reset = 0;
     clock_tick(15);
     statistic->reset();
+    idle_cycles = 0;
     statistic->boot_time = get_time_internal();
     return true;
 }

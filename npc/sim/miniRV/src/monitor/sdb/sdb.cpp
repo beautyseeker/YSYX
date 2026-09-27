@@ -48,7 +48,7 @@ static char* rl_gets() {
     line_read = NULL;
   }
 
-  line_read = readline("(npc) ");
+  line_read = readline("(nemu) ");
 
   if (line_read && *line_read) {
     add_history(line_read);
@@ -64,7 +64,7 @@ static int cmd_c(char *args) {
 
 
 static int cmd_q(char *args) {
-  printf("Exiting NPC...\n");
+  printf("Exiting nemu...\n");
    return -1;
 }
 
