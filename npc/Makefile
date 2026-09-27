@@ -70,7 +70,7 @@ IMAGE_STEM = $(basename $(IMAGE))
 VCD_FILE  ?= $(if $(IMAGE),$(IMAGE_STEM).vcd,$(BUILD_DIR)/$(TOP).vcd)
 PERF_FILE ?= $(IMAGE_STEM).perf
 
-SIM_DIR     := $(NPC_ROOT)/sim/miniRV
+SIM_DIR     := $(NPC_ROOT)/../simenv
 CONSTR_DIR  := $(NPC_ROOT)/constr
 CSRC_DIR    := $(NPC_ROOT)/csrc
 
@@ -104,8 +104,8 @@ VERILATOR_FLAGS = -MMD --build -cc -sv \
 VERILATOR_FLAGS += $(if $(filter 1,$(TRACE)),--trace,)
 VERILATOR_FLAGS += $(if $(filter 1,$(PERF)),+define+PERF,)
 
-# 仿真程序运行所依赖的头文件目录
-INC_PATH  := $(NPC_ROOT)/sim/miniRV/include
+# 仿真程序运行所依赖的头文件目录（源码已抽到 ysyx-workbench/simenv/）
+INC_PATH  := $(NPC_ROOT)/../simenv/include
 INC_PATH  += $(NEMU_HOME)/include/generated
 INC_PATH  += $(NVBOARD_HOME)/usr/include
 INCFLAGS  := $(addprefix -I,$(INC_PATH))
