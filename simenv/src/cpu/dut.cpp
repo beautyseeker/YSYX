@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #include <isa.h>
 #include "Simlator.hpp"
+#include "core/Observer.hpp"
 
 #define __EXPORT __attribute__((visibility("default")))
 enum { DIFFTEST_TO_DUT, DIFFTEST_TO_REF };
@@ -70,7 +71,7 @@ void difftest_detach() {
 
 void difftest_attach() {
   is_detatch_mode = false;
-  ref_difftest_regcpy(cpu->dut_data, DIFFTEST_TO_DUT);
+  ref_difftest_regcpy(&cpu->get_dut_data(), DIFFTEST_TO_DUT);
   ref_difftest_memcpy(RESET_VECTOR, guest_to_host(RESET_VECTOR), IMG_SIZE, DIFFTEST_TO_REF);
 }
 
@@ -89,11 +90,11 @@ void difftest_skip_dut(int nr_ref, int nr_dut) {
   }
 }
 
-void init_difftest(char *ref_so_file, long img_size, int port) {
-  cpu = Simlator::instance;
-  assert(ref_so_file != NULL);
+void init_difftest(const std::string &ref_so_file, long img_size, int port) {
+  cpu = &Simlator::get_instance();
+  Assert(!ref_so_file.empty(), "DiffTest needs a reference .so (use --diff=REF_SO)");
 
-  void *handle = dlopen(ref_so_file, RTLD_LAZY);
+  void *handle = dlopen(ref_so_file.c_str(), RTLD_LAZY);
   assert(handle);
 
   // 2. 使用 reinterpret_cast 进行类型转换
@@ -115,12 +116,12 @@ void init_difftest(char *ref_so_file, long img_size, int port) {
   Log("Differential testing: %s", ANSI_FMT("ON", ANSI_FG_GREEN));
   Log("The result of every instruction will be compared with %s. "
       "This will help you a lot for debugging, but also significantly reduce the performance. "
-      "If it is not necessary, you can turn it off in menuconfig.", ref_so_file);
+      "If it is not necessary, you can turn it off in menuconfig.", ref_so_file.c_str());
 
   ref_difftest_init(port);
   IMG_SIZE = img_size;
   ref_difftest_memcpy(RESET_VECTOR, guest_to_host(RESET_VECTOR), img_size, DIFFTEST_TO_REF);
-  ref_difftest_regcpy(cpu->dut_data, DIFFTEST_TO_REF);
+  ref_difftest_regcpy(&cpu->get_dut_data(), DIFFTEST_TO_REF);
 }
 
 bool isa_difftest_checkregs(DUT_data *ref_r, vaddr_t pc) {
@@ -166,7 +167,7 @@ void difftest_step(vaddr_t pc, vaddr_t next_pc) {
   if (is_skip_ref) {
     // to skip the checking of an instruction, just copy the reg state to reference design
     // 主动跳过，让ref无条件信任DUT的寄存器状态
-    ref_difftest_regcpy(cpu->dut_data, DIFFTEST_TO_REF);
+    ref_difftest_regcpy(&cpu->get_dut_data(), DIFFTEST_TO_REF);
     is_skip_ref = false;
     return;
   }
@@ -176,6 +177,41 @@ void difftest_step(vaddr_t pc, vaddr_t next_pc) {
 
   checkregs(&ref_r, pc);
 }
+
+// -----------------------------------------------------------------------------
+// DiffTestObserver（S3）：把 execute() 里 `#if SIM_DIFFTEST` 的提交后处理搬进观察者。
+// 与 S3 前逐步一致：先 update_DUT_state()（沿后刷新 dut_data，regcpy/attach 用），再
+// difftest_step(提交 pc, 沿后 pc)。只在退休拍比较，序号/时序与 S3 前完全相同。
+// -----------------------------------------------------------------------------
+namespace {
+
+class DiffTestObserver : public CommitObserver {
+public:
+  explicit DiffTestObserver(Simlator &cpu) : cpu(cpu) {}
+  void on_commit(const CoreSnapshot &before) override {
+    cpu.update_DUT_state();
+    difftest_step(before.pc, before.next_pc);
+  }
+private:
+  Simlator &cpu;   // 同名成员会遮蔽上面的全局 cpu（那个是给 difftest_* 函数用的）
+};
+
+}  // namespace
+
+std::unique_ptr<CommitObserver> make_difftest_observer(Simlator &cpu) {
+  return std::unique_ptr<CommitObserver>(new DiffTestObserver(cpu));
+}
+
 #else
-void init_difftest(char *ref_so_file, long img_size, int port) { }
+
+void init_difftest(const std::string &ref_so_file, long img_size, int port) {
+  // 空实现（SIM_DIFFTEST=0）：只为让 monitor.cpp 的调用点无需 #if（参数保持同一签名）
+  (void)ref_so_file;
+  (void)img_size;
+  (void)port;
+}
+
+std::unique_ptr<CommitObserver> make_difftest_observer(Simlator &) {
+  return nullptr;  // make DIFFTEST=1 才有差分测试
+}
 #endif

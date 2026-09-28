@@ -1,16 +1,5 @@
 // =============================================================================
 // npc.cpp —— npc 平台（Verilator top = TopMiniRV）的 IDut 适配器
-// -----------------------------------------------------------------------------
-// 归属见 README §2 的 src/platform/。本文件是**唯一**允许写 Verilator 层次化信号路径
-// （DUT_CPU_SIG）与顶层引脚（top->clock / top->reset）的地方；引擎只经 IDut 访问 DUT。
-//
-// 内容来自 S2 之前那版 src/platform/npc.cpp（platform_init/platform_tick 那版）+
-// include/Simlator.hpp + src/NPC.cpp 的
-// clock_tick/perf/wave 部分，**行为逐行对齐**：信号名、时钟沿顺序、波形 dump 时机、
-// DPI 语义都不动（两处纯搬运的说明见文件末尾）。
-//
-// 与 README §3.1 的偏差 1（tick(n) 取代 tick_platform）与偏差 2（final/wave_*）的
-// 落地理由见 include/core/IDut.hpp 头注释。
 // =============================================================================
 #include "core/IDut.hpp"
 #include "dut_top.h"    // TopMiniRV 的 Verilator 头（Makefile -DTOP_HEADER 注入）
@@ -135,8 +124,8 @@ private:
 
 }  // namespace
 
-IDut *dut_create(int argc, char **argv) {
-    return new DutNpc(argc, argv);
+std::unique_ptr<IDut> dut_create(int argc, char **argv) {
+    return std::unique_ptr<IDut>(new DutNpc(argc, argv));
 }
 
 // -----------------------------------------------------------------------------

@@ -16,6 +16,7 @@
 #include "sdb.h"
 #include "npc.h"
 #include "Simlator.hpp"
+#include "core/Observer.hpp"
 
 #define NR_WP 32
 
@@ -93,8 +94,10 @@ int wp_scan_wp() {
     if(cur_value != curr->last_value) {
       curr->last_value = cur_value;
       triggered = 1;
-      Simlator::instance->set_state(SimState::STOP);
-      char* inst_log = Simlator::instance->npc_state->logbuf;
+      // S4：引擎入口收敛成 get_instance()（这里必然已构造好）
+      Simlator &sim = Simlator::get_instance();
+      sim.set_state(SimState::STOP);
+      char* inst_log = sim.get_npc_state().logbuf;
       printf(ANSI_FG_BLUE "Watchpoint NO %d triggered by expression:%s inst_log: %s\n" ANSI_NONE,
       curr->NO, curr->expr, inst_log);
     }
@@ -128,4 +131,33 @@ void wp_display(WP* wp) {
   printf(ANSI_FG_BLUE "Set watchpoint %d: %s\n" ANSI_NONE, wp->NO, wp->expr);
 }
 /* TODO: Implement the functionality of watchpoint */
+
+// -----------------------------------------------------------------------------
+// WatchPointObserver（S3）：把 execute() 里 `#if SIM_WATCHPOINT` 的扫描搬进观察者。
+// 语义与 S3 前一致：只在**退休拍**扫描，触发时 wp_scan_wp() 内部把仿真置 STOP 并打印
+// npc_state->logbuf——那是**上一条**退休指令的 ITRACE 记录（本观察者排在 ITRACE 之前，
+// 见 core/Observer.hpp 的顺序说明，改动顺序会改变输出）。
+// -----------------------------------------------------------------------------
+#if SIM_WATCHPOINT
+
+namespace {
+
+class WatchPointObserver : public CommitObserver {
+public:
+  void on_commit(const CoreSnapshot &) override { wp_scan_wp(); }
+};
+
+}  // namespace
+
+std::unique_ptr<CommitObserver> make_watchpoint_observer(Simlator &) {
+  return std::unique_ptr<CommitObserver>(new WatchPointObserver());
+}
+
+#else
+
+std::unique_ptr<CommitObserver> make_watchpoint_observer(Simlator &) {
+  return nullptr;  // make WATCHPOINT=1 才每拍扫描监视点
+}
+
+#endif
 

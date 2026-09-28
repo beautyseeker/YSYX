@@ -38,7 +38,7 @@ CYCLES   ?= 0
 #   仿真功能开关（ITRACE/MTRACE/DTRACE/FTRACE/DIFFTEST/WATCHPOINT/EXPR_TEST/RT_CHECK）
 #   见下方"仿真器功能开关"，默认值写在 simenv/include/simconfig.h
 # 看门狗（仿真侧防跑飞，详见下方 SIM_ARGS）：
-#   DOG - 连续多少拍没有指令退休就判定跑飞/卡死，默认 200000，0 关闭
+#   STALL - 连续多少拍没有指令退休就判定跑飞/卡死，默认 200000，0 关闭
 #   CYCLES - 程序总周期上限，默认 0（不限制）
 # 未设置或传空值（如 AM 转发的 TRACE=）都按默认值处理
 override TRACE := $(if $(filter 1,$(TRACE)),1,0)
@@ -198,7 +198,9 @@ $(AUTO_BIND): $(NXDC)
 # =============================================================================
 SIM_MAIN   := $(SIM_DIR)/sim_main.cpp
 SIM_SRCS := $(shell find $(SIM_DIR)/src -name '*.cpp' -o -name '*.c' 2>/dev/null | sort)
-SIM_SRCS := $(filter-out %/npc_sim_main.cpp $(SIM_DIR)/src/platform/%,$(SIM_SRCS))
+# 平台适配器平铺在 src/platform/（npc.cpp / SoC.cpp，文件名就是 $(PLATFORM)）：只有当前平台
+# 那一份进编译列表，另一平台的文件留在树里做对照/参考。
+SIM_SRCS := $(filter-out $(SIM_DIR)/src/platform/%,$(SIM_SRCS))
 SIM_SRCS += $(SIM_DIR)/src/platform/$(PLATFORM).cpp
 # 头文件也要进依赖：否则改了 simenv/include/*.h（如 simconfig.h）会被"已是最新"放过，
 SIM_HDRS := $(shell find $(SIM_DIR)/include -name '*.h' -o -name '*.hpp' 2>/dev/null | sort)
@@ -227,10 +229,10 @@ $(SIM_BIN): $(VSRCS) $(SIM_MAIN) $(SIM_SRCS) $(SIM_HDRS)
 # =============================================================================
 DIFF_SO  ?=
 # 看门狗（仿真侧防跑飞）：
-#   DOG=N  连续 N 拍没有指令退休就判定跑飞/卡死，0 = 关闭（默认 200000 拍）
+#   STALL=N  连续 N 拍没有指令退休就判定跑飞/卡死，0 = 关闭（默认 200000 拍）
 #   CYCLES=N 程序总周期上限，0 = 不限制（默认 0）
 # 这两个 KEY=value 必须排在 IMAGE 之前，否则会被仿真器当成镜像路径
-SIM_ARGS  = $(if $(DOG),DOG=$(DOG),)
+SIM_ARGS  = $(if $(STALL),STALL=$(STALL),)
 SIM_ARGS += $(if $(CYCLES),CYCLES=$(CYCLES),)
 SIM_ARGS += $(IMAGE)
 SIM_ARGS += $(if $(DIFF_SO),$(if $(wildcard $(DIFF_SO)),--diff=$(DIFF_SO),),)

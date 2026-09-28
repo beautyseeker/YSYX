@@ -182,8 +182,8 @@ private:
 
 }  // namespace
 
-IDut *dut_create(int argc, char **argv) {
-    return new DutSoC(argc, argv);
+std::unique_ptr<IDut> dut_create(int argc, char **argv) {
+    return std::unique_ptr<IDut>(new DutSoC(argc, argv));
 }
 
 // -----------------------------------------------------------------------------

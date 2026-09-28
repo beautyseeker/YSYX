@@ -7,6 +7,7 @@
 !/nanos-lite/*
 !/navy-apps/*
 !/npc/**
+!/simenv/**
 !Makefile
 !README.md
 !.gitignore

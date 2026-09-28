@@ -16,8 +16,12 @@
 #include <dlfcn.h>
 #include <capstone/capstone.h>
 #include <common.h>
-#include "Simlator.hpp"
+#include "monitor/itrace.hpp"  // S4：InstTracer 的定义搬到 ITRACE 侧（原先在 Simlator.hpp）
 #include <stdlib.h>
+
+// S4：本文件整体属于 ITRACE（InstTracer 的实现）。SIM_ITRACE=0 时这里不产生任何符号，
+// 也没有任何引用点（工厂返回 nullptr）——与 monitor/itrace.hpp 的守卫一一对应。
+#if SIM_ITRACE
 
 #if defined(__APPLE__)
 #define CS_LIB_SUFFIX "5.dylib"
@@ -62,7 +66,7 @@ void InstTracer::init_disasm() {
   assert(ret == CS_ERR_OK);
 }
 
-void InstTracer::disassemble(char *str, int size, uint64_t pc, uint8_t *code, int nbyte) {
+void InstTracer::disassemble(char *str, int size, uint64_t pc, const uint8_t *code, int nbyte) {
 	cs_insn *insn;
 	size_t count = cs_disasm_dl(handle, code, nbyte, pc, 0, &insn);
   if(count != 1) {
@@ -75,3 +79,5 @@ void InstTracer::disassemble(char *str, int size, uint64_t pc, uint8_t *code, in
   }
   cs_free_dl(insn, count);
 }
+
+#endif  // SIM_ITRACE

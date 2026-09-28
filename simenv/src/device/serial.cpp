@@ -16,8 +16,9 @@ uint64_t get_time_internal() {
 }
 
 uint64_t get_uptime() {
-    if (Simlator::instance == nullptr) return 0;
-    uint64_t boot_time = Simlator::instance->get_statistic()->boot_time;
+    auto *sim = Simlator::try_instance();
+    if (sim == nullptr) return 0;
+    uint64_t boot_time = sim->get_statistic().boot_time;
     if (boot_time == 0) return 0;
     uint64_t now = get_time_internal();
     return now - boot_time;

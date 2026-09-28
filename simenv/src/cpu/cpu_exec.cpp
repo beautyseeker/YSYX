@@ -2,8 +2,8 @@
 #include "npc.h"
 
 void cpu_exec(uint64_t n) {
-    auto cpu = Simlator::instance;
-    if(cpu == nullptr) {
+    auto *cpu = Simlator::try_instance();
+    if (cpu == nullptr) {
         SIMERROR("Simulator instance is not initialized!");
         return;
     }
