@@ -2,7 +2,7 @@
 // 端口与 ysyxSoCFull 保持一致（clock + 高有效 reset），仿真主程两平台共用
 import defs_pkg::*;
 
-module TopMiniRV #(
+module TopNPC #(
     parameter DATA_WIDTH = 32,
     parameter ADDR_WIDTH = 24,
     parameter REG_COUNT  = 16,

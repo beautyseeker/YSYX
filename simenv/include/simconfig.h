@@ -49,7 +49,7 @@
 
 // ---------- 2. 平台地址空间（由 npc/Makefile 的 PLATFORM_CFLAGS 选择）----------
 #if defined(PLATFORM_NPC)
-// TopMiniRV：主机侧 pmem 就是核的 RAM（RTL 经 DPI npc_pmem_read/write 访问同一份）
+// NPC主机侧 pmem 就是核的 RAM（RTL 经 DPI npc_pmem_read/write 访问同一份）
 #define SIM_MBASE 0x80000000u
 #define SIM_MSIZE 0x08000000u
 #define SIM_PC_RESET_OFFSET 0x0u

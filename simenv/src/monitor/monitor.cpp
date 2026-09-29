@@ -98,9 +98,6 @@ void init_monitor(int argc, char *argv[]) {
   const Config &cfg = sim.get_config();
 
   if (cfg.batch()) sdb_set_batch_mode();
-  for(int i = 0; i < argc; i++) {
-    printf("Monitor parse Argument %d: %s\n", i, argv[i]);
-  }
   printf("Parsed arguments:log_file=%s, diff_so_file=%s, difftest_port=%d, elf_file=%s, img_file=%s\n",
   Config::c_str_or_null(cfg.log_file()), Config::c_str_or_null(cfg.diff_so()), cfg.difftest_port(),
   Config::c_str_or_null(cfg.elf_file()),
@@ -130,8 +127,7 @@ void init_monitor(int argc, char *argv[]) {
   /* Initialize the simple debugger. */
   init_sdb();
 
-  /* 各功能自己的运行期初始化（S4：ITRACE 加载 capstone）。位置与 S4 前直呼
-     Simlator::instance->itracer->init_disasm() 一致：init_sdb() 之后、welcome() 之前。 */
+  /* 仿真器观察者钩子转发 */
   sim.init_observers();
 
   // 函数 trace 未在仿真器里实现（保留了 --elf 解析，将来做 FTRACE 时接上）

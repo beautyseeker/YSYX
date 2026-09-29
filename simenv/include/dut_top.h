@@ -17,9 +17,8 @@ typedef TOP_NAME DutTop;
 #define DUT_CPU_SIG(rootp, sig) \
     ((rootp)->ysyxSoCFull__DOT__asic__DOT__cpu__DOT__cpu__DOT__##sig)
 #elif defined(PLATFORM_NPC)
-// TopMiniRV.cpu.*
 #define DUT_CPU_SIG(rootp, sig) \
-    ((rootp)->TopMiniRV__DOT__cpu__DOT__##sig)
+    ((rootp)->TopNPC__DOT__cpu__DOT__##sig)
 #else
 #error "PLATFORM CFLAGS must be defined by Makefile"
 #endif

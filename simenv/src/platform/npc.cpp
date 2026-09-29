@@ -1,8 +1,8 @@
 // =============================================================================
-// npc.cpp —— npc 平台（Verilator top = TopMiniRV）的 IDut 适配器
+// npc.cpp —— npc 平台（Verilator top = TopNPC）的 IDut 适配器
 // =============================================================================
 #include "core/IDut.hpp"
-#include "dut_top.h"    // TopMiniRV 的 Verilator 头（Makefile -DTOP_HEADER 注入）
+#include "dut_top.h"    // TopNPC 的 Verilator 头（Makefile -DTOP_HEADER 注入）
 #include "common.h"     // Log / Assert / RESET_VECTOR
 #include "verilated.h"
 #if SIM_WAVE
