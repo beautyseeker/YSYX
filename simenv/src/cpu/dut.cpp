@@ -17,6 +17,7 @@
 #include <isa.h>
 #include "Simlator.hpp"
 #include "core/Observer.hpp"
+#include "difftest.h"
 
 #define __EXPORT __attribute__((visibility("default")))
 enum { DIFFTEST_TO_DUT, DIFFTEST_TO_REF };
@@ -36,7 +37,7 @@ using init_t   = void (*)(int);
 extern uint8_t* guest_to_host(paddr_t addr);
 
 #if SIM_DIFFTEST
-Simlator* cpu = nullptr;
+Simlator* sim = nullptr;
 
 struct DiffTestMode {
   bool skip_ref; // whether to skip checking reference design for an instruction
@@ -52,7 +53,7 @@ static long IMG_SIZE = 0;
 
 // this is used to let ref skip instructions which
 // can not produce consistent behavior with NEMU
-void difftest_skip_ref() {
+extern "C" void difftest_skip_ref() {
   if(is_detatch_mode) return;
   is_skip_ref = true;
   // If such an instruction is one of the instruction packing in QEMU
@@ -71,7 +72,7 @@ void difftest_detach() {
 
 void difftest_attach() {
   is_detatch_mode = false;
-  ref_difftest_regcpy(&cpu->get_dut_data(), DIFFTEST_TO_DUT);
+  ref_difftest_regcpy(&sim->get_dut_data(), DIFFTEST_TO_DUT);
   ref_difftest_memcpy(RESET_VECTOR, guest_to_host(RESET_VECTOR), IMG_SIZE, DIFFTEST_TO_REF);
 }
 
@@ -81,6 +82,11 @@ void difftest_attach() {
 // The semantic is
 //   Let REF run `nr_ref` instructions first.
 //   We expect that DUT will catch up with REF within `nr_dut` instructions.
+// dut与ref的cpu状态可能因为环境差异(例如访问MMIO外设/陷入中断)而不一致，
+// 但是ref侧感知不到这种dut的IO或中断环境变化，如果ref依旧执行就可能触发验证diff
+// 因此ref侧在遭遇环境变化指令时，通过调用`skip_dut_nr_inst`来强制跳过dut的环境指令，
+// 允许ref无条件相信dut的状态变化,同步两者的cpu状态，使验证流程继续运行
+
 void difftest_skip_dut(int nr_ref, int nr_dut) {
   if(is_detatch_mode) return;
   skip_dut_nr_inst += nr_dut;
@@ -91,7 +97,7 @@ void difftest_skip_dut(int nr_ref, int nr_dut) {
 }
 
 void init_difftest(const std::string &ref_so_file, long img_size, int port) {
-  cpu = &Simlator::get_instance();
+  sim = &Simlator::get_instance();
   Assert(!ref_so_file.empty(), "DiffTest needs a reference .so (use --diff=REF_SO)");
 
   void *handle = dlopen(ref_so_file.c_str(), RTLD_LAZY);
@@ -114,26 +120,24 @@ void init_difftest(const std::string &ref_so_file, long img_size, int port) {
   assert(ref_difftest_init);
 
   Log("Differential testing: %s", ANSI_FMT("ON", ANSI_FG_GREEN));
-  Log("The result of every instruction will be compared with %s. "
-      "This will help you a lot for debugging, but also significantly reduce the performance. "
-      "If it is not necessary, you can turn it off in menuconfig.", ref_so_file.c_str());
+  Log("The result of every instruction will be compared with %s. ", ref_so_file.c_str());
 
   ref_difftest_init(port);
   IMG_SIZE = img_size;
   ref_difftest_memcpy(RESET_VECTOR, guest_to_host(RESET_VECTOR), img_size, DIFFTEST_TO_REF);
-  ref_difftest_regcpy(&cpu->get_dut_data(), DIFFTEST_TO_REF);
+  ref_difftest_regcpy(&sim->get_dut_data(), DIFFTEST_TO_REF);
 }
 
 bool isa_difftest_checkregs(DUT_data *ref_r, vaddr_t pc) {
   for (int i = 0; i < NR_GPR; i++) {
-    if (ref_r->gpr[i] != cpu->get_gpr(i)) {
+    if (ref_r->gpr[i] != sim->get_gpr(i)) {
       Log(ANSI_FG_RED "Register %s mismatch at pc = " FMT_WORD ": ref = " FMT_WORD ", dut = " FMT_WORD "\n" ANSI_NONE,
-          rv32_reg_name[i], pc, ref_r->gpr[i], cpu->get_gpr(i));
+          rv32_reg_name[i], pc, ref_r->gpr[i], sim->get_gpr(i));
       return false;
     }
   }
-  if (ref_r->pc != cpu->get_pc()) {
-    Log(ANSI_FG_RED "PC mismatch: ref = " FMT_WORD ", dut = " FMT_WORD "\n" ANSI_NONE, ref_r->pc, cpu->get_pc());
+  if (ref_r->pc != sim->get_pc()) {
+    Log(ANSI_FG_RED "PC mismatch: ref = " FMT_WORD ", dut = " FMT_WORD "\n" ANSI_NONE, ref_r->pc, sim->get_pc());
     return false;
   }
   return true;
@@ -141,7 +145,7 @@ bool isa_difftest_checkregs(DUT_data *ref_r, vaddr_t pc) {
 
 static void checkregs(DUT_data *ref, vaddr_t pc) {
   if (!isa_difftest_checkregs(ref, pc)) {
-    cpu->set_state(ABORT);
+    sim->set_state(ABORT);
     isa_reg_display();
   }
 }
@@ -167,7 +171,7 @@ void difftest_step(vaddr_t pc, vaddr_t next_pc) {
   if (is_skip_ref) {
     // to skip the checking of an instruction, just copy the reg state to reference design
     // 主动跳过，让ref无条件信任DUT的寄存器状态
-    ref_difftest_regcpy(&cpu->get_dut_data(), DIFFTEST_TO_REF);
+    ref_difftest_regcpy(&sim->get_dut_data(), DIFFTEST_TO_REF);
     is_skip_ref = false;
     return;
   }
@@ -187,22 +191,24 @@ namespace {
 
 class DiffTestObserver : public CommitObserver {
 public:
-  explicit DiffTestObserver(Simlator &cpu) : cpu(cpu) {}
+  explicit DiffTestObserver(Simlator &sim) : sim(sim) {}
   void on_commit(const CoreSnapshot &before) override {
-    cpu.update_DUT_state();
+    sim.update_DUT_state();
     difftest_step(before.pc, before.next_pc);
   }
 private:
-  Simlator &cpu;   // 同名成员会遮蔽上面的全局 cpu（那个是给 difftest_* 函数用的）
+  Simlator &sim;   // 同名成员会遮蔽上面的全局 sim（那个是给 difftest_* 函数用的）
 };
 
 }  // namespace
 
-std::unique_ptr<CommitObserver> make_difftest_observer(Simlator &cpu) {
-  return std::unique_ptr<CommitObserver>(new DiffTestObserver(cpu));
+std::unique_ptr<CommitObserver> make_difftest_observer(Simlator &sim) {
+  return std::unique_ptr<CommitObserver>(new DiffTestObserver(sim));
 }
 
 #else
+
+extern "C" void difftest_skip_ref() {}
 
 void init_difftest(const std::string &ref_so_file, long img_size, int port) {
   // 空实现（SIM_DIFFTEST=0）：只为让 monitor.cpp 的调用点无需 #if（参数保持同一签名）

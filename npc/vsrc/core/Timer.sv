@@ -1,3 +1,5 @@
+import "DPI-C" function void difftest_skip_ref();
+
 module Timer #(parameter XLEN = 32) (
     input logic clk,
     input logic rst_n,
@@ -48,6 +50,8 @@ module Timer #(parameter XLEN = 32) (
 
     always_ff @(posedge clk) begin
         if (current == RD_IDLE && bus.ARvalid && bus.ARready) begin
+            // mtime 是周期计数，参考模型同一地址返回的是主机时间
+            difftest_skip_ref();
             if (bus.ARaddr == MTIME_BASE)
                 bus.Rdata <= mtime[31:0];
             else if (bus.ARaddr == MTIME_BASE + 4)

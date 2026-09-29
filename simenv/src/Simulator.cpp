@@ -272,8 +272,7 @@ word_t Simlator::get_gpr(const char *name) const {
 
 void Simlator::init_DUT_state() {
     dut_data = DUT_data{};      // S4：值成员整体清零（原来是 memset 裸指针，DUT_data 是 POD）
-    dut->sample(snap);
-    dut_data.pc = snap.pc;
+    update_DUT_state();
 }
 
 void Simlator::update_DUT_state() {

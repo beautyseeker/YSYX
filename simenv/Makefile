@@ -219,7 +219,7 @@ $(SIM_BIN): $(VERILATE_STAMP) $(SIM_MAIN) $(SIM_SRCS) $(SIM_HDRS)
 # =============================================================================
 # 仿真程序启动参数
 # =============================================================================
-DIFF_SO  ?=
+DIFF_SO  ?= $(NEMU_HOME)/build/riscv32-nemu-interpreter-so
 SIM_ARGS  = $(if $(STALL),STALL=$(STALL),)
 SIM_ARGS += $(if $(CYCLES),CYCLES=$(CYCLES),)
 SIM_ARGS += $(IMAGE)

@@ -58,35 +58,22 @@ struct CPU_Statistic
     }
 };
 
-// 运行期配置（CPU_Config）与指令反汇编器（InstTracer）在 S4 各自搬了家：
-//   * Config（原 CPU_Config）→ core/Config.hpp + src/core/config.cpp（唯一的命令行解析点）
-//   * InstTracer → monitor/itrace.hpp（ITRACE 的私有状态，归观察者所有）
-
 class Simlator {
 private:
-    // --- 内部状态（S4：值成员，构造即就绪，不再手工 new/delete）---
-    // statistic 在构造里 reset()；config 在 init() 里 parse()；dut_data / npc_state 零初始化
-    // （S4 前 npc_state 是 new 出来的未初始化内存，watchpoint 读 logbuf 时可能读到垃圾）。
     CPU_Statistic statistic{};
     Config config;
     DUT_data dut_data{};
     NPC_State npc_state{};
     SimState sim_state;
     bool finalized = false;
-    // 每拍观察者（S3）：difftest / 监视点 / ITRACE / 看门狗。顺序即调用顺序，装配见
-    // src/core/observers.cpp；引擎不感知任何功能开关。unique_ptr 由引擎持有，随对象释放。
+    // difftest / 监视点 / ITRACE / 看门狗。顺序即调用顺序，装配见
     std::vector<std::unique_ptr<CommitObserver>> observers;
-
-    // DUT 的所有权（S4）：适配器 dut_create() 交出 unique_ptr（S4 前是裸指针，谁都不释放）。
     std::unique_ptr<IDut> dut;
-    // 单例（S4 收敛）：只经 get_instance() / try_instance() 访问，不再对外暴露裸指针变量。
     static Simlator *s_instance;
 
     // 本拍**沿前**的快照：提交信息（pc / next_pc / inst / fire / in_reset），由 step() 每拍
-    // 刷新后交给观察者；放成员而非局部量，观察者即可按 const 引用直接读，不必每拍拷贝。
     CoreSnapshot snap_commit;
     // 最近一次采样的核状态（沿**后**）：get_pc() 等访问器读它；gpr 由 get_gpr() 按需刷新。
-    // mutable：const 访问器也要刷新寄存器堆（IDut::sample_regs）
     mutable CoreSnapshot snap;
 #if SIM_WAVE
     bool wave_opened = false;   // close_wave() 要幂等（atexit 与析构都会调），由引擎记账
@@ -98,16 +85,11 @@ private:
 
 public:
     // --- 单例入口（S4 收敛）---
-    // get_instance()：只用在"必须有引擎"的地方（不成立就是程序错误，直接断言）；
-    // try_instance()：引擎可能尚未构造或已经析构的地方（atexit、RTL 回调），返回 nullptr
-    // 时调用方自己决定怎么处理（S4 前是所有调用点各自判空 `Simlator::instance`）。
     static Simlator &get_instance();
     static Simlator *try_instance() { return s_instance; }
 
     explicit Simlator(std::unique_ptr<IDut> DUT);
     ~Simlator();
-    // 引擎持有 DUT 所有权与观察者表，S4 起禁止拷贝（S4 前隐式可拷贝：一旦拷出去就会有两个
-    // 对象共享同一份 dut_data/观察者，析构时双重释放）
     Simlator(const Simlator &) = delete;
     Simlator &operator=(const Simlator &) = delete;
 
@@ -123,8 +105,6 @@ public:
     void init(int argc, char **argv);
 
     // --- DUT 信号（读最近一次每拍采样的快照，不再有层次化路径）---
-    // 采样时刻：execute() 在时钟上升沿前采一次（提交信息），沿后再采一次（新的 PC / 看门狗
-    // 打印 / npc_state）；寄存器堆另由 get_gpr() 按需刷新。
     vaddr_t get_pc() const { return snap.pc; }
     vaddr_t get_pc_next() const { return snap.next_pc; }
     word_t get_inst() const { return snap.inst; }
@@ -159,8 +139,6 @@ public:
     const char *get_img_path() const { return config.img_path().c_str(); }
 
     // --- 观察者钩子的转发（S4）---
-    // init_observers()：各功能自己的运行期初始化（ITRACE 加载 capstone）。调用点在 monitor.cpp，
-    // 与 S4 前直呼 itracer->init_disasm() 的位置一致（init_sdb 之后、welcome 之前）。
     void init_observers();
     // report_diagnostics()：打印异常/看门狗报告时调用，各功能追加诊断信息（ITRACE 的指令环）
     void report_diagnostics();
