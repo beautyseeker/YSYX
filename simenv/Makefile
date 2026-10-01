@@ -42,11 +42,14 @@ override WATCHPOINT := $(if $(filter 1,$(WATCHPOINT)),1,0)
 override EXPR_TEST  := $(if $(filter 1,$(EXPR_TEST)),1,0)
 override RT_CHECK   := $(if $(filter 0,$(RT_CHECK)),0,1)
 
+# trace 环容量（记录条数，决策 #6）：编译期参数；改了就换一套产物目录，不会误用旧二进制
+TRACE_RING ?= 1024
+
 # 逐个 -D 给 C++（显式 0/1；配合 -Wundef，开关漏配会当场报错而不是静默失效）
 FEATURE_CFLAGS := -DSIM_ITRACE=$(ITRACE) -DSIM_MTRACE=$(MTRACE) -DSIM_DTRACE=$(DTRACE) \
                   -DSIM_FTRACE=$(FTRACE) -DSIM_DIFFTEST=$(DIFFTEST) \
                   -DSIM_WATCHPOINT=$(WATCHPOINT) -DSIM_EXPR_TEST=$(EXPR_TEST) \
-                  -DSIM_RT_CHECK=$(RT_CHECK)
+                  -DSIM_RT_CHECK=$(RT_CHECK) -DTRACE_RING=$(TRACE_RING)
 
 V_ITRACE := $(if $(filter 1,$(ITRACE)),-itrace,)
 V_MTRACE := $(if $(filter 1,$(MTRACE)),-mtrace,)
@@ -56,7 +59,9 @@ V_DIFF   := $(if $(filter 1,$(DIFFTEST)),-diff,)
 V_WP     := $(if $(filter 1,$(WATCHPOINT)),-wp,)
 V_EXPR   := $(if $(filter 1,$(EXPR_TEST)),-exprtest,)
 V_NORT   := $(if $(filter 0,$(RT_CHECK)),-nort,)
-FEATURE_VARIANT := $(V_ITRACE)$(V_MTRACE)$(V_DTRACE)$(V_FTRACE)$(V_DIFF)$(V_WP)$(V_EXPR)$(V_NORT)
+# 默认容量 1024 不加后缀，保持老目录名；只有显式改成别的值才分目录
+V_RING   := $(if $(filter $(TRACE_RING),1024),,-ring$(TRACE_RING))
+FEATURE_VARIANT := $(V_ITRACE)$(V_MTRACE)$(V_DTRACE)$(V_FTRACE)$(V_DIFF)$(V_WP)$(V_EXPR)$(V_NORT)$(V_RING)
 
 VSRC_DIR    := $(NPC_HOME)/vsrc/core
 
@@ -146,6 +151,7 @@ CXXFLAGS_COMMON := $(INCFLAGS) \
 	-DSIM_WAVE=$(TRACE) \
 	-DSIM_PERF=$(PERF) \
 	$(FEATURE_CFLAGS) \
+	-DSIM_BIN_DIR=\\\"$(BUILD_DIR)\\\" \
 	-Wundef \
 	-g
 

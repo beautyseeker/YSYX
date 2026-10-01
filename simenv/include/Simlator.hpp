@@ -5,6 +5,7 @@
 #include "core/Config.hpp"     // 运行期配置（S4）：命令行解析的唯一入口
 #include "core/IDut.hpp"       // DUT 边界契约：引擎**只**经它访问被测设计
 #include "core/Observer.hpp"   // 每拍观察者（S3）：difftest / 监视点 / ITRACE / 看门狗
+#include "core/Trace.hpp"      // 统一 trace 基础设施（T1）：一个环，多类记录共用
 #include "isa.h"
 #include <memory>
 #include <string>
@@ -61,6 +62,7 @@ struct CPU_Statistic
 class Simlator {
 private:
     CPU_Statistic statistic{};
+    Tracer tracer;
     Config config;
     DUT_data dut_data{};
     NPC_State npc_state{};
@@ -110,6 +112,7 @@ public:
     word_t get_inst() const { return snap.inst; }
     bool get_fire() const { return snap.fire; }
     bool in_reset() const { return snap.in_reset; }
+    void sample_now() { dut->sample(snap); }
     word_t get_gpr(int idx) const;      // 边沿后读寄存器堆（内部调 IDut::sample_regs）
     word_t get_gpr(const char *name) const;
 
@@ -127,12 +130,14 @@ public:
     // 执行 RTL 的 final 块（性能计数器报告）；进程里只能执行一次
     // PERF=1 时报告同时写入环境变量 PERF_FILE 指定的文件
     void perf_report();
+    void report_trace_at_exit();
     // 冲刷并关闭 VCD；exit() 不会析构栈上的 Simlator，需要由 atexit 调用
     void close_wave();
     // --- 运行期状态访问（S4：引用，不再是裸指针成员）---
     CPU_Statistic &get_statistic() { return statistic; }
     DUT_data &get_dut_data() { return dut_data; }    // DiffTest 的 regcpy 接口需要地址
     NPC_State &get_npc_state() { return npc_state; } // 监视点 / ITRACE 读写 logbuf
+    Tracer &get_tracer() { return tracer; }
     // 运行期配置（CYCLES/STALL 阈值等）：观察者只读（看门狗读 stall_max() / cycle_max()）
     const Config &get_config() const { return config; }
     const char *get_img_name() const { return config.img_name().c_str(); }
@@ -140,7 +145,6 @@ public:
 
     // --- 观察者钩子的转发（S4）---
     void init_observers();
-    // report_diagnostics()：打印异常/看门狗报告时调用，各功能追加诊断信息（ITRACE 的指令环）
     void report_diagnostics();
 
     void init_DUT_state();

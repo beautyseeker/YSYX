@@ -59,7 +59,7 @@ public:
 
     // ---- 生命周期 ----
     virtual void final() = 0;                    // RTL $final（性能报告；进程内一次）
-    virtual void wave_on(const char *path) = 0;  // SIM_WAVE=0 时空实现
+    virtual void wave_on(const char *path, uint64_t slice_cycles, int keep) = 0;
     virtual void wave_off() = 0;                 // 冲刷并关闭 VCD（atexit 路径调用）
 };
 

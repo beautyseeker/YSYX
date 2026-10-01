@@ -2,6 +2,7 @@
 // config.cpp —— Config::parse 的实现（S4，接口见 core/Config.hpp、规划见 README §6）
 // =============================================================================
 #include "core/Config.hpp"
+#include "core/Trace.hpp"   // T3：trace_kinds_parse（kind 字母表只在 trace 子系统里）
 
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +34,49 @@ int to_int(const char *s, const std::string &what) {
         exit(1);
     }
     return (int)v;
+}
+
+// TRACE_PC= / TRACE_ADDR= 的地址一律按**十六进制**收（代码/日志里地址都是 0x…：
+// `TRACE_PC=80000000-80000fff`，也可以写 0x 前缀）。
+uint32_t to_uint32_hex(const char *s, const std::string &what) {
+    if (*s == '\0') {
+        fprintf(stderr, "ERROR: %s expects a hex address\n", what.c_str());
+        exit(1);
+    }
+    char *end = nullptr;
+    unsigned long v = strtoul(s, &end, 16);
+    if (*end != '\0' || v > 0xfffffffful) {
+        fprintf(stderr, "ERROR: %s expects a hex address, got '%s'\n", what.c_str(), s);
+        exit(1);
+    }
+    return (uint32_t)v;
+}
+
+// <lo>-<hi>：只写一个地址表示"只匹配这一个地址"（lo == hi）。
+void parse_range(const char *val, std::optional<uint32_t> &lo, std::optional<uint32_t> &hi,
+                 const std::string &what) {
+    const char *dash = strchr(val, '-');
+    if (dash == nullptr) {
+        lo = hi = to_uint32_hex(val, what);
+        return;
+    }
+    const std::string a(val, (size_t)(dash - val));
+    const char *b = dash + 1;
+    lo = to_uint32_hex(a.c_str(), what);
+    hi = to_uint32_hex(b, what);
+    if (*lo > *hi) {
+        fprintf(stderr, "ERROR: %s low bound is above high bound: %s\n", what.c_str(), val);
+        exit(1);
+    }
+}
+
+bool to_bool01(const char *s, const std::string &what) {
+    uint64_t v = to_uint64(s, what);
+    if (v > 1) {
+        fprintf(stderr, "ERROR: %s expects 0 or 1, got '%s'\n", what.c_str(), s);
+        exit(1);
+    }
+    return v != 0;
 }
 
 }  // namespace
@@ -83,8 +127,41 @@ void Config::positional(const char *arg) {
             stall_max_ = to_uint64(val, "STALL=");
         } else if (key == "VCD") {
             vcd_file_ = val;
+        } else if (key == "TRACE_FILE") {
+            trace_.file = val;
+        } else if (key == "TRACE_KINDS") {
+            char err[128];
+            uint32_t mask = trace_kinds_parse(val, err, sizeof(err));
+            if (mask == 0) {
+                bad(err);   // 字母表非法 / 空集合
+            }
+            trace_.kinds = mask;
+        } else if (key == "TRACE_FROM_CYCLE") {
+            trace_.from_cycle = to_uint64(val, "TRACE_FROM_CYCLE=");
+        } else if (key == "TRACE_FROM_INST") {
+            trace_.from_inst = to_uint64(val, "TRACE_FROM_INST=");
+        } else if (key == "TRACE_PC") {
+            parse_range(val, trace_.pc_lo, trace_.pc_hi, "TRACE_PC=");
+        } else if (key == "TRACE_ADDR") {
+            parse_range(val, trace_.addr_lo, trace_.addr_hi, "TRACE_ADDR=");
+        } else if (key == "TRACE_STDOUT") {
+            trace_.to_stdout = to_bool01(val, "TRACE_STDOUT=");
+        } else if (key == "TRACE_DUMP") {
+            trace_.dump = to_bool01(val, "TRACE_DUMP=");
+        } else if (key == "WAVE_SLICE") {
+            trace_.wave_slice = to_uint64(val, "WAVE_SLICE=");
+        } else if (key == "WAVE_KEEP") {
+            trace_.wave_keep = to_int(val, "WAVE_KEEP=");
+            if (trace_.wave_keep <= 0) {
+                bad("WAVE_KEEP= must be >= 1");
+            }
         } else {
             bad("unknown simulator parameter '" + std::string(arg) + "'");
+        }
+        // 上面每个 TRACE_*/WAVE_* 分支都把动作收在这里：只给过其中任意一项，
+        // Tracer::configure() 就会回显一行摘要（§3.5：默认跑法零新增 stdout 行）
+        if (key.compare(0, 6, "TRACE_") == 0 || key.compare(0, 5, "WAVE_") == 0) {
+            trace_.given = true;
         }
         return;
     }
@@ -111,6 +188,17 @@ void Config::usage() const {
     printf("\t                        instruction (0 = off, default %lu)\n", (unsigned long)kDefaultStallCycles);
     printf("\tCYCLES=<cycles>         watchdog: abort after <cycles> cycles in total (0 = off)\n");
     printf("\tVCD=<file>              dump waveform to <file> (only with make TRACE=1)\n");
+    printf("\tTRACE_FILE=<path>       unified trace ring file (default: "
+           "$(BUILD_DIR)/<isa>-<platform>-<prog>.trace)\n");
+    printf("\tTRACE_KINDS=<IMDEF>     record only these kinds (default: all compiled in)\n");
+    printf("\tTRACE_FROM_CYCLE=<n>    drop records before cycle <n> (default 0)\n");
+    printf("\tTRACE_FROM_INST=<n>     drop records before retired instruction <n> (default 0)\n");
+    printf("\tTRACE_PC=<lo>-<hi>      drop records with pc outside this hex range\n");
+    printf("\tTRACE_ADDR=<lo>-<hi>    drop M/D records with address outside this hex range\n");
+    printf("\tTRACE_STDOUT=0|1        echo every record to stdout (default 0)\n");
+    printf("\tTRACE_DUMP=0|1          dump the ring on normal exit (default 0)\n");
+    printf("\tWAVE_SLICE=<cycles>     roll the VCD into <file>_catNNNN.vcd every N cycles (0 = off)\n");
+    printf("\tWAVE_KEEP=<k>           keep only the last k VCD slices (default 4)\n");
     printf("\t+xxx=yyy                passed through to the RTL ($value$plusargs)\n");
     printf("\n");
 }

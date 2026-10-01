@@ -43,6 +43,8 @@ public:
             hit = reason;
         }
         if (hit != nullptr) {
+            trace_event(&cpu, (uint32_t)cpu.get_pc(), (uint32_t)cpu.get_inst(),
+                        "watchdog: %s", hit);
             print_watchdog_state(&cpu, hit);  // 打印诊断信息后退出，不再返回
         }
     }

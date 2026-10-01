@@ -133,11 +133,17 @@ bool isa_difftest_checkregs(DUT_data *ref_r, vaddr_t pc) {
     if (ref_r->gpr[i] != sim->get_gpr(i)) {
       Log(ANSI_FG_RED "Register %s mismatch at pc = " FMT_WORD ": ref = " FMT_WORD ", dut = " FMT_WORD "\n" ANSI_NONE,
           rv32_reg_name[i], pc, ref_r->gpr[i], sim->get_gpr(i));
+      trace_event(sim, (uint32_t)pc, (uint32_t)sim->get_inst(),
+                  "difftest MISMATCH %s: ref=0x%08x dut=0x%08x",
+                  rv32_reg_name[i], (uint32_t)ref_r->gpr[i], (uint32_t)sim->get_gpr(i));
       return false;
     }
   }
   if (ref_r->pc != sim->get_pc()) {
     Log(ANSI_FG_RED "PC mismatch: ref = " FMT_WORD ", dut = " FMT_WORD "\n" ANSI_NONE, ref_r->pc, sim->get_pc());
+    trace_event(sim, (uint32_t)pc, (uint32_t)sim->get_inst(),
+                "difftest MISMATCH pc: ref=0x%08x dut=0x%08x",
+                (uint32_t)ref_r->pc, (uint32_t)sim->get_pc());
     return false;
   }
   return true;

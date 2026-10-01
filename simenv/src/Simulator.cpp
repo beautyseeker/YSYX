@@ -37,6 +37,7 @@ void Simlator::perf_report() {
     FILE *fp = (path && path[0]) ? fopen(path, "w+") : nullptr;
     if (fp == nullptr) {
         dut->final();
+        report_trace_at_exit();
         return;
     }
     // $display 直接写 stdout，final 期间把 fd 1 指向文件，结束后再回显到终端
@@ -57,6 +58,16 @@ void Simlator::perf_report() {
 #else
     dut->final();
 #endif
+    report_trace_at_exit();
+}
+
+// TRACE_DUMP=1：正常结束时把统一 trace 环打到 stdout（§4.4）。放在这里是因为 perf_report()
+// 是"进程里只跑一次"的收尾钩子（正常结束 + atexit 两条路都走它）。
+// 崩溃/看门狗路径另走 report_diagnostics()；Tracer::dump() 内部保证一段环只打一次。
+void Simlator::report_trace_at_exit() {
+    if (tracer.dump_on_exit()) {
+        tracer.dump();
+    }
 }
 
 void Simlator::close_wave() {
@@ -64,7 +75,19 @@ void Simlator::close_wave() {
     if (wave_opened) {
         dut->wave_off();
         wave_opened = false;
-        printf("waveform saved to %s\n", config.vcd_file().c_str());
+        const TraceConfig &tc = config.trace_cfg();
+        if (tc.wave_slice > 0) {
+            // 分片模式（T4）：给出命名模式与保留片数 —— 具体路径带 _catNNNN，逐个列没意义
+            std::string stem = config.vcd_file();
+            const size_t dot = stem.rfind('.');
+            if (dot != std::string::npos && dot > 0) {
+                stem.erase(dot);
+            }
+            printf("waveform slices saved to %s_catNNNN.vcd (every %lu cycles, last %d kept)\n",
+                   stem.c_str(), (unsigned long)tc.wave_slice, tc.wave_keep);
+        } else {
+            printf("waveform saved to %s\n", config.vcd_file().c_str());
+        }
     }
 #endif
 }
@@ -98,6 +121,9 @@ Simlator &Simlator::get_instance() {
 // -----------------------------------------------------------------------------
 static void hook_fatal_trap(void *ctx, paddr_t addr, paddr_t mapped_addr) {
     auto cpu = static_cast<Simlator*>(ctx);
+    // 这两个钩子是在 RTL 的**译码组合逻辑**里被调用的（IDU/LSU 的 DPI），宿主"每拍快照"
+    // 此刻会差一条指令；先刷一次活信号，E 行的 pc/inst 才是触发点的真值（T2）
+    cpu->sample_now();
     print_trap_state(cpu, -1);
     SIMERROR("%s Memory access error at address: 0x%08x, mapped address: 0x%08x\n",
              cpu->get_img_name(), (uint32_t)addr, (uint32_t)mapped_addr);
@@ -108,6 +134,7 @@ static void hook_fatal_trap(void *ctx, paddr_t addr, paddr_t mapped_addr) {
 static void hook_ebreak_exit(void *ctx) {
     auto cpu = static_cast<Simlator*>(ctx);
     // ebreak：a0(x10) 是退出码（沿用 S2 前 handle_sys_brk 的语义）
+    cpu->sample_now();   // 同上：译码组合逻辑里被调，快照要现采一次
     print_trap_state(cpu, (int)cpu->get_gpr(10));
     cpu->set_state(SimState::END);
 }
@@ -137,8 +164,12 @@ void Simlator::clock_tick(uint64_t n) {
 
 void Simlator::init(int argc, char **argv) {
     config.parse(argc, argv);
+    tracer.set_prog(config.img_name().c_str());
+    tracer.configure(config.trace_cfg());
 #if SIM_WAVE
-    dut->wave_on(config.vcd_file().c_str());
+    // 波形分片的参数也来自命令行（WAVE_SLICE=/WAVE_KEEP=）；Verilator 的 VCD API 在适配器里
+    dut->wave_on(config.vcd_file().c_str(), config.trace_cfg().wave_slice,
+                 config.trace_cfg().wave_keep);
     wave_opened = true;
 #endif
     // 装配每拍观察者（S3）：运行期配置刚解析完，看门狗阈值可取；工厂按编译期开关决定
@@ -216,6 +247,7 @@ void Simlator::init_observers() {
 }
 
 void Simlator::report_diagnostics() {
+    tracer.dump();
     for (auto &obs : observers) {
         obs->on_report();
     }

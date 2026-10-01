@@ -66,3 +66,11 @@
 // 当前只支持 riscv32e（16 个通用寄存器，见 isa.h 的 NR_GPR）。将来若接 RV32I，把 SIM_RVE 改 0。
 #define SIM_RVE 1
 #define SIM_ISA64 0
+
+#ifndef TRACE_RING
+#define TRACE_RING 1024
+#endif
+
+#ifndef SIM_BIN_DIR
+#define SIM_BIN_DIR ""
+#endif

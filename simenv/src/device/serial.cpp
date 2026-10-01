@@ -2,6 +2,7 @@
 #include <sys/time.h>
 #include <stdio.h>
 #include "Simlator.hpp"
+#include "monitor.h"   // T3：dtrace_mmio_write（D 行）
 #include "difftest.h"
 
 enum MMIO_ADDR {
@@ -27,13 +28,17 @@ uint64_t get_uptime() {
 extern "C" {
     void mmio_write(uint32_t addr, int data, uint32_t wmask) {
         if (addr == SERIAL_ADDR) {
-            IOLOG("CPP MMIO Write to SERIAL address: 0x%08x, data: 0x%08x, wmask: 0x%02x\n",
-                addr, data, wmask);
+            dtrace_mmio_write(addr, (uint32_t)data, wmask);
             putchar(data & wmask);
             // 写握手发生在这条 store 退休之前；下一次提交让参考模型采纳 DUT 寄存器
             difftest_skip_ref();
         } else {
-            SIMERROR("CPP MMIO Write to unknown address: 0x%08x\n", addr);
+            Simlator *sim = Simlator::try_instance();
+            const uint32_t pc = (sim != nullptr) ? (uint32_t)sim->get_pc() : 0;
+            const uint32_t inst = (sim != nullptr) ? (uint32_t)sim->get_inst() : 0;
+            trace_event(sim, pc, inst,
+                        "MMIO write to unknown address 0x%08x (data=0x%08x mask=0x%08x)",
+                        addr, data, wmask);
         }
     }
 }

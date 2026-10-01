@@ -116,6 +116,7 @@ public:
             top_->clock = 0; top_->eval();
             nvboard_update();   // 每拍副动作（S2 前是 platform_tick）
             dump();
+            wave_slice_step();  // T4：够片长就换下一片 VCD（slice=0 时是一次判空）
         }
     }
 
@@ -142,14 +143,31 @@ public:
     // ---- 生命周期 ----
     void final() override { top_->final(); }
 
-    void wave_on(const char *path) override {
+    // 波形（T4，§5）：与 npc 适配器同一份实现（分片只在适配器里做，引擎不碰 VCD 类型）
+    void wave_on(const char *path, uint64_t slice_cycles, int keep) override {
 #if SIM_WAVE
+        slice_cycles_ = slice_cycles;
+        keep_ = (keep > 0) ? keep : 1;
         Verilated::traceEverOn(true);
         tfp_ = new VerilatedVcdC;
         top_->trace(tfp_, 99);
-        tfp_->open(path);
+        if (slice_cycles_ == 0) {
+            tfp_->open(path);   // 现状：单文件
+            return;
+        }
+        snprintf(vcd_stem_, sizeof(vcd_stem_), "%s", path);
+        char *dot = strrchr(vcd_stem_, '.');
+        if (dot != nullptr) {
+            *dot = '\0';
+        }
+        char first[576];
+        snprintf(first, sizeof(first), "%s_cat%04d.vcd", vcd_stem_, 0);
+        tfp_->open(first);
+        slice_idx_ = 0;
 #else
-        (void)path;  // SIM_WAVE=0：空实现
+        (void)path;          // SIM_WAVE=0：空实现
+        (void)slice_cycles;
+        (void)keep;
 #endif
     }
 
@@ -173,10 +191,35 @@ private:
 #endif
     }
 
+    // 每拍调一次（§5）：片满就换新片，只留最近 keep_ 片（与 npc 适配器同一份逻辑）
+    void wave_slice_step() {
+#if SIM_WAVE
+        if (tfp_ == nullptr || slice_cycles_ == 0) {
+            return;
+        }
+        if (++slice_cycle_ < slice_cycles_) {
+            return;
+        }
+        slice_cycle_ = 0;
+        tfp_->openNext(true);
+        ++slice_idx_;
+        if (slice_idx_ >= keep_) {
+            char old[576];
+            snprintf(old, sizeof(old), "%s_cat%04d.vcd", vcd_stem_, slice_idx_ - keep_);
+            std::remove(old);
+        }
+#endif
+    }
+
     DutTop *top_ = nullptr;  // 故意不释放（与 S2 前一致：进程退出即回收）
 #if SIM_WAVE
     VerilatedVcdC *tfp_ = nullptr;
     uint64_t vcd_time_ = 0;
+    uint64_t slice_cycles_ = 0;   // WAVE_SLICE=（0 = 不分片）
+    uint64_t slice_cycle_ = 0;    // 本片已经录了多少拍
+    int      slice_idx_ = 0;      // 当前片序号（_catNNNN 的 NNNN）
+    int      keep_ = 4;           // WAVE_KEEP=
+    char     vcd_stem_[512];      // 分片名去掉扩展名的前缀
 #endif
 };
 

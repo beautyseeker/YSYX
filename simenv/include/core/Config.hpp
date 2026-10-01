@@ -10,6 +10,26 @@
 // 看门狗默认阈值：连续多少个周期没有指令退休，就认为程序跑飞或核/总线卡死。
 constexpr uint64_t kDefaultStallCycles = 200000;
 
+// -----------------------------------------------------------------------------
+// Trace / WaveTrace 运行期参数（T3；设计见 docs/Trace_design.md §3.4/§7）。
+// 语义：**未给出 = nullopt / 默认值**；`given` 只用于"要不要回显一行摘要"（§3.5：
+// 默认跑法零新增 stdout 行）。编译期开关（SIM_*TRACE / TRACE_RING / SIM_BIN_DIR）
+// 不在这里 —— 它们仍是 simconfig.h + Makefile 的事。
+// -----------------------------------------------------------------------------
+struct TraceConfig {
+    bool                       given = false;   // 显式给过任何 TRACE_*/WAVE_* 参数
+    std::optional<std::string> file;            // TRACE_FILE=<path>
+    std::optional<uint32_t>    kinds;           // TRACE_KINDS=IMDE → kind 掩码
+    std::optional<uint64_t>    from_cycle;      // TRACE_FROM_CYCLE=<n>
+    std::optional<uint64_t>    from_inst;       // TRACE_FROM_INST=<n>
+    std::optional<uint32_t>    pc_lo, pc_hi;    // TRACE_PC=<lo>-<hi>（十六进制）
+    std::optional<uint32_t>    addr_lo, addr_hi;// TRACE_ADDR=<lo>-<hi>（只作用于 M/D 行）
+    bool                       to_stdout = false;  // TRACE_STDOUT=1：逐条刷屏
+    bool                       dump      = false;  // TRACE_DUMP=1：正常结束 dump 环
+    uint64_t                   wave_slice = 0;     // WAVE_SLICE=<cycles>（0 = 单文件，现状）
+    int                        wave_keep  = 4;     // WAVE_KEEP=<k>：只留最近 k 片
+};
+
 class Config {
 public:
     // 命令行解析（唯一入口）：由 Simlator::init() 调一次。就地读 argv，不重排
@@ -24,6 +44,9 @@ public:
     int cycle_max() const { return cycle_max_; }               // CYCLES=n
     uint64_t stall_max() const { return stall_max_; }          // STALL=n
     const std::string &vcd_file() const { return vcd_file_; }  // VCD=path，缺省取环境变量 VCD_FILE
+
+    // --- Trace / WaveTrace 运行期参数（T3；语义见 TraceConfig 的注释）---
+    const TraceConfig &trace_cfg() const { return trace_; }
 
     // --- 监视器选项（未给出 = nullopt）---
     bool batch() const { return batch_; }
@@ -49,6 +72,7 @@ private:
     int cycle_max_ = 0;
     uint64_t stall_max_ = kDefaultStallCycles;
     bool batch_ = false;
+    TraceConfig trace_;
     std::optional<std::string> log_file_;
     std::optional<std::string> diff_so_;
     std::optional<std::string> elf_file_;

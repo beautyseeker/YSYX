@@ -97,6 +97,8 @@ int wp_scan_wp() {
       // S4：引擎入口收敛成 get_instance()（这里必然已构造好）
       Simlator &sim = Simlator::get_instance();
       sim.set_state(SimState::STOP);
+      trace_event(&sim, (uint32_t)sim.get_pc(), (uint32_t)sim.get_inst(),
+                  "watchpoint #%d %s = 0x%08x", curr->NO, curr->expr, cur_value);
       char* inst_log = sim.get_npc_state().logbuf;
       printf(ANSI_FG_BLUE "Watchpoint NO %d triggered by expression:%s inst_log: %s\n" ANSI_NONE,
       curr->NO, curr->expr, inst_log);

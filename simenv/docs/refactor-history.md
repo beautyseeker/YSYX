@@ -265,4 +265,162 @@ SMOKE_SLOW=1 ./simenv/tests/run_smoke.sh    # 追加 SoC 的 amtest（含 video�
 - §5.3 的 T1/T2/T3/T4 宏解耦专项验收（计划以 `--no-nemu-config` 参数并入本脚本）。
 - **编译依赖的坑（S1 已修）**：`$(SIM_BIN)` 原先只依赖 `.cpp/.sv`，**改 `simenv/include/*.h` 会被 `make` 判成"已是最新"**，于是跑到旧二进制、得到假通过（S1 期间真踩到一次）。现在 `npc/Makefile` 把 `simenv/include/**/*.h(pp)` 也放进依赖；万一还是不放心，`rm -rf $(OBJ_DIR)`（或删掉 `$(SIM_BIN)`）再编一次。**对拍行为时务必确认二进制是刚编出来的。** **删掉或改名 `simenv/` 的头文件时**（S2 删 `platform.h` 踩到一次）：旧 obj 目录里的 `.d` 仍指向老路径，verilator 的子 make 会报「没有规则可制作目标 …/platform.h，由 NPC.o 需求」并整体失败，此时按上一条 `rm -rf $(OBJ_DIR)` 再编即可。
 
+---
+
+## 9. T1：统一 Trace 环（2026-10-01，阶段 T1 收尾）
+
+设计与决策见 [Trace_design.md](Trace_design.md)（§4 环形落盘、§10.1 决策 #11 的落地口径、§11 T1 判据）。
+
+### 9.1 改了什么
+
+- **新增** `include/core/Trace.hpp`（145 行）+ `src/core/trace.cpp`（289 行）：`class Tracer` —— **一个** mmap 环形文件（`header 256 B` + `TRACE_RING(1024) × 192 B` = 196864 B），I/M/D/E 记录共用同一时序；`record()` 第一次被调用时才建文件（没有任何 kind 打开 → 连文件都不建），`dump()` 由引擎的 `report_diagnostics()` 调用（崩溃/看门狗现场）。
+- **删除旧 TRACE 逻辑（决策 #11）**：`InstTracer` 类与其实例、`iring_buf[16][256]`、`push_irring()`、`print_irring()`、`IRING_SIZE` 全部删除；`include/monitor/itrace.hpp` **整个文件删除**；`src/utils/disasm.cpp` 里 `InstTracer::init_disasm/disassemble` 改成自由函数 `trace_init_disasm/trace_disassemble`，编译守卫由 `SIM_ITRACE` 放宽为 `SIM_TRACE_ANY`。
+- **引擎**：加值成员 `Tracer tracer` + 访问器 `get_tracer()`；`init()` 里 `tracer.set_prog(config.img_name())`；`report_diagnostics()` 先 `tracer.dump()` 再转发 `on_report()`。引擎里**没有**任何 `#if SIM_*TRACE`（"编译进来的 kind 集合"在 `core/Trace.hpp` 里算）。
+- **构建**：`simenv/Makefile` 加 `TRACE_RING`（默认 1024；非默认值进 `BUILD_VARIANT` 目录名）与 `-DSIM_BIN_DIR=\"$(BUILD_DIR)\"` 注入；`simconfig.h` 加这两个的默认值。
+- **ITRACE 观察者**：只剩"格式化 → 写 `logbuf` → 记录一条 `I` 行"，反汇编调用换成自由函数。
+
+### 9.2 有意破坏性变更：`on_report` 的环 dump 重冻
+
+| | 旧（S4 基线） | 新（T1 重冻） |
+|---|---|---|
+| 触发点 | `print_watchdog_state()` → `report_diagnostics()` → `ItraceObserver::on_report()` | 同一处，但 dump 由引擎先做 |
+| 内容 | 16 条 `[Iring]` 彩色文本（每条还带 `Log` 前缀） | `---- trace (last N) ----` + 统一的 `I` 行（§3.1 格式，无 ANSI）+ `---- end of trace ----` |
+| 实测 | — | `CYCLES=500` 跑 dummy：`---- trace (last 112) ----`，正文形如 `I 0000000001 0000000001 8000000c 038000ef ; ra<=0x80000010` |
+
+### 9.3 逐字节对拍（12 例：npc/SoC × dummy,sum,fib,crc32,mersenne,prime）
+
+基线 = 改动前二进制（`simenv/build/npc/sim_TopNPC` 09-29 10:23 / `simenv/build/SoC/sim_ysyxSoCFull` 09-29 10:22）跑同一组绝对路径镜像；归一化只抹 ANSI、`Log` 前缀、堆地址、`Build time`、临时路径；归一化结果为空判 FAIL。
+
+```
+[IDENTICAL] npc-dummy (65) / npc-sum (63) / npc-fib (63) / npc-crc32 (63) / npc-mersenne (63) / npc-prime (63)
+[IDENTICAL] soc-dummy (79) / soc-sum (78) / soc-fib (78) / soc-crc32 (78) / soc-mersenne (78) / soc-prime (78)
+== 对拍汇总: IDENTICAL=12 DIFF=0
+```
+
+`ITRACE=1` 的**逐条回显**另做一次严格对拍（不做归一化，只过滤两条已知归一化项）：基线 621 行 vs 新 621 行，除 `pmem host ptr` 与 `Build time` 外**逐字节相同**。
+
+### 9.4 T1 的其它取证
+
+- 三处构建（`build/npc`、`build/npc-itrace`、`build/SoC`）`grep -c 'warning:'` = 0。
+- 默认路径零副作用：跑完 6 例后 `simenv/build/npc/*.trace` 不存在。
+- 环文件自检：`196864 B`、header `magic/version=1/entry_size=192/nents=1024/kind_mask=0x9/isa/platform/prog` 正确；mersenne 跑完 `count=25370`、`next=794`（= 25370 mod 1024，回绕正确）。
+- **崩溃安全实测**：`SIGSTOP` 一个仍在运行的进程 → 磁盘上已有 `count=258` 条；`SIGKILL(-9)` 后 `count=259` 且内容完整。全程没有任何 flush / `atexit` / 信号钩子。
+- 冒烟：`bash simenv/tests/run_smoke.sh --build` → `PASS=14 FAIL=0`（11 例 + T2/T6/T7）。
+
+### 9.5 顺带修掉的两个"假通过"与一批过期路径
+
+1. **T7 静默假通过**：脚本 grep 的是 `simenv/src/NPC.cpp`（已改名 `Simulator.cpp`），`2>/dev/null` 把"文件不存在"吞掉 → `hits` 恒为空 → 检查永远 PASS。
+2. **注释过滤式对单文件 grep 无效**：原写法 `grep -vE ':[0-9]+:[[:space:]]*(//|\*)'` 只在 `grep -rn`（输出 `文件:行号:`）时成立；单文件 grep 的行号前缀是 `214:`（前面没有冒号）→ 注释行从来不被过滤（这次一加"旧实现不许回流"守卫就立刻暴露）。现改为"先用 `sed` 剥注释再 grep"。
+3. **过期路径一批**：`run_smoke.sh` 的 `npc/build/...`、`sim_TopMiniRV`、`make -C npc`、T6 输入集（`npc/vsrc` → `npc/vsrc/core`），以及 README / `docs/DESIGN.md` 里的 `npc/Makefile`、`TopMiniRV`、`VTopMiniRV`、`src/NPC.cpp`。**不修这些，回归根本跑不起来**。
+4. **T7 新增守卫**：旧 ITRACE 环的名字（`InstTracer|iring_buf|IRING_SIZE|push_irring|print_irring|monitor/itrace.hpp`）不许在 `simenv/src|include` 里以代码形式回流。
+5. **踩坑留档**：
+   - `-DSIM_BIN_DIR` 要写成 `-D\\\\\"$(BUILD_DIR)\\\\\"`（Makefile 里三层反斜杠-引号）：Verilator 会把 `-CFLAGS` 原样写进生成的 `V*.mk`，少一层就会让编译器收到裸路径（`error: expected primary-expression before '/'`）。
+   - 删 `include/monitor/itrace.hpp` 后，旧 obj 目录里的 `itrace.d`/`disasm.d` 仍指向它 → 先 `find simenv/build -name 'itrace.d' -o -name 'disasm.d' -delete` 再编。
+   - `itrace.cpp` 里 `body[128]` 会触发 `-Wformat-truncation`（gcc 无法证明 `%s` 装得进 160 B 的 `text`）→ 收到 80 B 并让 note 只有 32 B 即可证明。
+6. **补记（与 T1 无关）**：SoC 的 cpu-tests 镜像此前只剩 `dummy`，本次重建了 35 个（`make -C am-kernels/tests/cpu-tests ARCH=riscv32e-SoC`）。重建后 **`crc32` 在 SoC 上也 `HIT A GOOD TRAP`** —— §8 里记的"crc32 在 SoC 上 BAD TRAP"是**旧镜像**的问题，不是仿真器的问题；对拍里 soc-crc32 同样逐字节一致。要不要把 `soc-crc32` 加进冒烟集，留作单独决定（加进去会让汇总变成 `PASS=15`，与 README 记的 14 冲突）。
+
+---
+
+## 10. T2–T4：MTRACE / DTRACE + `E` 事件 + 运行期过滤 + WaveTrace 分片（2026-10-01）
+
+设计与格式见 [Trace_design.md](Trace_design.md)（§3.2 各 kind 的记录行、§3.3.1 的 T0 实测、§5 波形分片、§7 参数表、§11 验收判据）。
+
+### 10.1 先做 T0：把"M/D 行的归属指令"这件事**量**出来
+
+设计 §14.1 担心的"在飞快照可能差 1 条"必须用数据说话。临时在 `npc_pmem_read/write` 插桩（收完即删），
+对 dummy / prime 收集 (读地址, 当拍活信号) 并用 `ITRACE=1` 的**退休指令**做交叉验证：
+
+| 观测 | dummy | prime |
+|---|---|---|
+| 总读 / 其中取指读 / 其中数据读 | 625 / 559 / **66** | 53136 / 53112 / **24** |
+| 退休 `load` 条数 | **66** | **24** |
+| 数据读 vs 退休 load 的**逐 pc 直方图** | 逐项相等 | 逐项相等 |
+| 写（RAM DPI） / 退休 `store` | 41 / 67（另 26 条写 UART） | 15 / 15 |
+| 宿主快照 != 活信号 | 4 / 625（**全是复位窗口的前 4 次取指**） | 4 / 53136（同上） |
+
+结论：判据 **①（在飞快照）够用**，而且判据必须用**地址**（`读地址 == 当拍 PC_current` ⇒ 取指，依据是
+`IFU.sv:55` 的 `ARaddr = PC_current`），**不能**用"当拍 instruction 的 opcode == LOAD"——
+取指成交时 `instruction` 往往还是上一条 load（dummy 559 次取指读里恰好有 66 次），会把每条 load 记两遍。
+数据全部写回 `Trace_design.md` §3.3.1。
+
+### 10.2 改了什么
+
+- **M 行（T2）**：新增 `src/monitor/mtrace.cpp`（`mtrace_mem_read/write`）+ 在 `src/platform/npc.cpp` 的 DPI
+  外壳里判掉取指读、把**活信号** pc/inst 传进去；另加 `mtrace_dbg_read/write`（宿主调试访问标 `mode=DBG`，
+  由 `src/memory/vmem.cpp` 的 `vaddr_read/vaddr_write` 调）。
+- **D 行（T3）**：新增 `src/monitor/dtrace.cpp` + `include/core/DeviceMap.hpp` + `src/device/devicemap.cpp`
+  （设备/存储地址表，`uart=0, clint=1, mrom=2, flash=3, pmem=4`）；`src/device/serial.cpp` 的 UART 写口调它。
+- **`E` 行（T2）**：`core/Trace.hpp`/`src/core/trace.cpp` 加 `trace_event()`；五个来源点接线
+  （看门狗 / 监视点 / BAD TRAP（`print_trap_state`）/ difftest 失配 / 未知 MMIO）。
+- **运行期过滤（T3）**：`core/Config.hpp` 加 `TraceConfig`，`src/core/config.cpp` 解析
+  `TRACE_FILE/KINDS/FROM_CYCLE/FROM_INST/PC/ADDR/STDOUT/DUMP` + `WAVE_SLICE/WAVE_KEEP`（严格报错风格）；
+  `Tracer::configure()` 一次收口，`wanted()/wanted_mem()` 在做**格式化之前**判定（`itrace.cpp`/`mtrace.cpp`/`dtrace.cpp` 都先问）。
+- **WaveTrace 分片（T4）**：`IDut::wave_on()` 加两个参数，两个平台适配器各自 `wave_slice_step()`
+  （每 `WAVE_SLICE` 拍 `openNext(true)` 换片、删超出 `WAVE_KEEP` 的旧片；第一片从命名上就统一成 `_cat0000`）。
+- **顺带**：`Tracer::dump()` 加"一段环只 dump 一次"判据；新增 `Simlator::sample_now()`（E 行的 pc/inst 现采活信号）；
+  `trace_format_body()` 抽成公共 body 列组装；`trace_init_disasm()` 幂等 + 惰性调用（修掉 M/D-only 构建的段错误）。
+- **文档**：Trace_design v0.3（逐条标了「T2/T3/T4 订正」）、DESIGN.md（参数表/接口表/源码表/波形节）、README、本档。
+
+### 10.3 有意破坏性变更（基线重冻）
+
+| 场景 | T1 基线 | T2 之后 |
+|---|---|---|
+| 看门狗 dump | `---- trace (last 112) ----`，末行 `I …` | `---- trace (last 113) ----`，末行 `E … watchdog: cycle budget CYCLES=500 exceeded` |
+| BAD TRAP | 只有 `HIT A BAD TRAP!`（**不 dump 环**） | 先 `E … BAD TRAP exit code=…`，再 `HIT A BAD TRAP!`，然后 dump 环 |
+| 默认路径（无 `TRACE_*` 开关） | —— | **零变化**（12 例对拍逐字节一致；连环文件都不建） |
+
+### 10.4 逐字节对拍（12 例：npc/SoC × dummy,sum,fib,crc32,mersenne,prime）
+
+基线 = **改动前的 T1 二进制**（先复制到 `/tmp/t2base/`：`sim_TopNPC.t1` / `sim_ysyxSoCFull.t1`），
+其余口径与 T1 那一轮相同（绝对路径镜像、同一套 `norm` 归一化、归一化结果为空判 FAIL）：
+
+```
+[IDENTICAL] npc-dummy (65) / npc-sum (63) / npc-fib (63) / npc-crc32 (63) / npc-mersenne (63) / npc-prime (63)
+[IDENTICAL] soc-dummy (79) / soc-sum (78) / soc-fib (78) / soc-crc32 (78) / soc-mersenne (78) / soc-prime (78)
+== 对拍汇总: IDENTICAL=12 DIFF=0
+```
+
+`ITRACE=1` 的**逐条回显**另做一次（T1 的 itrace 二进制 vs 新）：基线 621 行 / 新 621 行，归一化后**逐字节一致**。
+
+### 10.5 其它取证
+
+- **构建 0 告警（7 套变体）**：`build/npc`、`build/npc-mtrace-dtrace`、`build/npc-itrace`、`build/npc-mtrace-diff`、
+  `build/npc-trace-mtrace-dtrace`、`build/SoC`、`build/SoC-trace-mtrace-dtrace` 全部 `grep -c 'warning:'` = 0。
+- **M/D/E 行实例**（dummy）：
+  ```
+  M 0000000129 0000000028 80000064 00064303 … R M[800005a8]->6c6c6548 len=1 mask=0x1
+  M 0000000017 0000000005 80000050 00112423 … W M[80008ffc]<-80000010 len=4 mask=0xf
+  D 0000001611 0000000365 8000003c 00a2a023 Dev#0 uart@10000000 W data=0x00000048 mask=0x000000ff byte='H' ; skip_ref
+  E 0000000500 0000000112 800000a4 00060793 watchdog: cycle budget CYCLES=500 exceeded
+  ```
+  环内容与 T0 预测**逐个吻合**：`count=133` = M 107（66 读 + 41 写）+ D 26。
+- **过滤参数矩阵**（dummy，逐条独立跑）：`TRACE_KINDS=M/D` → `kind_mask=0x2/0x4`、`count=107/26`；
+  `TRACE_FROM_INST=500` → 17；`TRACE_FROM_CYCLE=2400` → 6；`TRACE_PC=80000098` → 26；`TRACE_PC=80000020-80000050` → 29；
+  `TRACE_ADDR=80008f00-80008fff` → 15；`TRACE_STDOUT=1` 刷屏；`TRACE_DUMP=1` 结束 dump；`TRACE_FILE=` 参数与
+  环境变量两种写法都生效；6 个非法参数逐个 `ERROR: …` + `exit(1)`。
+- **DBG 模式**：sdb 里 `x 4 0x80000000` → 4 条 `mode=DBG` 的 M 行（与 DUT 真实访存区分开）。
+- **difftest 不失真**：`DIFFTEST=1` + `--diff=nemu/build/riscv32-nemu-interpreter-so` 跑 dummy → 无失配、
+  无伪 E 行，M 行条数与不带 difftest 时一致（107）。
+- **波形分片**：npc `WAVE_SLICE=100 WAVE_KEEP=3` → 只剩 `_cat0023/24/25.vcd`（时间区间 `#4600-4799`/`#4800-4999`/`#5000-5031`）；
+  SoC `WAVE_SLICE=2000 WAVE_KEEP=2` → 只剩 `_cat1307/1308.vcd`；每片都用 `vcd2fst`（GTKWave 同门的严格解析器）转 FST 通过。
+  默认（`WAVE_SLICE=0`）仍是单文件、无 `_cat*` 产物。
+- **冒烟**：`bash simenv/tests/run_smoke.sh --build` → `PASS=14 FAIL=0`（T7 关键字表已加 `mtrace_*`/`dtrace_*`/`trace_event`）。
+
+### 10.6 踩坑与顺带发现
+
+1. **`ITRACE=0` 的构建里 capstone 从未初始化** → 第一个 M 行直接段错误（`cs_disasm_dl` 是空函数指针，T1 把初始化
+   挂在 ITRACE 观察者的 `on_init()` 上）。改成**幂等 + 惰性**（`trace_format_body()` 里调），ITRACE=1 的打印位置不变。
+2. **UART 的 `wmask` 与 RAM 的不是一个口径**：UART 是"按字节展开"的 32 位掩码（`UART.sv:14-21`），
+   RAM DPI 是 4 位 strobe。D 行打 32 位、M 行打 4 位；`len` 一个数"字节通道"、一个数 `popcount`。
+   第一版按 4 位打，日志里出现 `mask=0xf + byte='H'` 这种自相矛盾的组合，靠对照 `putchar(data & wmask)` 才发现。
+3. **`ebreak` / 致命 trap 的钩子在 RTL 的译码组合逻辑里被调**：宿主"每拍快照"此刻还停在上一条指令，
+   `E` 行的 inst 列会差一条 → 加 `Simlator::sample_now()`（`dut->sample(snap)` 只读活信号）后再记。
+4. **`-Wformat-truncation` 又来了**：`body[80] + extra[112] + text[160]` 这条链让 gcc 无法证明装得下 →
+   把 body 收到 60 B、`dev_txt` 用 `%.15s`、`byte_txt` 收到 16 B。**收到足够小、让编译器能证明**是这类警告的唯一解法。
+5. **编进复位窗口的小程序**：3 条指令就 `ebreak` 的镜像会在 `reset_sequence()` 的"复位释放后 hold 段"跑完，
+   那时宿主统计还没开始（打印 `exec [0] inst cost [0] cycles`）。造探针镜像要先垫几十条指令。
+6. **预存在缺陷（本轮查清根因，未修）**：`body` 列反汇编乱码/为空 = 编译期头文件 `/usr/local/include/capstone/capstone.h`
+   （**capstone 6.0**）与运行时 `dlopen` 的 `nemu/tools/capstone/repo/libcapstone.so.5`（**capstone 5.0**）版本不一致，
+   `cs_insn` 布局不同。**与本阶段无关**（S3/S4 的 `itrace.log` 同样如此），建议单独一笔修。
+
 

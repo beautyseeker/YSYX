@@ -38,6 +38,10 @@ void print_statistic(Simlator* sim) {
 }
 
 void print_trap_state(Simlator* sim, int state) {
+  if (state != 0) {
+    trace_event(sim, (uint32_t)sim->get_pc(), (uint32_t)sim->get_inst(),
+                "BAD TRAP exit code=%d", state);
+  }
   sim->perf_report();
   auto &stat = sim->get_statistic();
   double cpi = (stat.inst_nr > 0)
@@ -51,6 +55,7 @@ void print_trap_state(Simlator* sim, int state) {
         printf(ANSI_FMT("program %s exec [%lu] inst cost [%lu] cycles CPI=%.2f HIT A BAD TRAP!\n", ANSI_FG_RED),
         sim->get_img_name(), stat.inst_nr, stat.cycle_nr, cpi);
         sim->set_state(SimState::ABORT);
+        sim->report_diagnostics();
         exit(-1);
     }
 }
@@ -66,18 +71,12 @@ void print_watchdog_state(Simlator* sim, const char* reason) {
            stat.inst_nr, stat.cycle_nr);
     printf(ANSI_FMT("[Watchdog] tune the threshold with STALL=<cycles> (0 = off) / CYCLES=<cycles>", ANSI_FG_RED) "\n");
     isa_reg_display();
-    // S4：各功能追加自己的诊断信息（ITRACE 打指令环）。位置与 S4 前的
-    // `#if SIM_ITRACE sim->itracer->print_irring(); #endif` 完全一致。
     sim->report_diagnostics();
     exit(-1);
 }
 
 void sdb_set_batch_mode();
 
-// -----------------------------------------------------------------------------
-// 镜像装载（S4）：路径来自 Config（唯一的命令行解析点）。S4 前本文件另有一份 parse_args，
-// 与引擎的 CPU_Config::parse 分头记镜像路径，且两处口径不同（见 core/Config.hpp 头注释）。
-// -----------------------------------------------------------------------------
 static long load_img(const Config &cfg) {
   if (cfg.img_path().empty()) {
     Log("No image is given. Use the default build-in image.");
@@ -90,10 +89,6 @@ static long load_img(const Config &cfg) {
 }
 
 void init_monitor(int argc, char *argv[]) {
-  /* Perform some global initialization. */
-
-  /* 命令行参数已由 Config 在 Simlator::init() 里解析完（S4：全工程唯一的解析点）。
-     这里只消费结果，并保持 S4 前的打印内容与顺序（12 例对拍要求日志逐字节一致）。 */
   Simlator &sim = Simlator::get_instance();
   const Config &cfg = sim.get_config();
 
