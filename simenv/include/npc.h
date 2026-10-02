@@ -3,10 +3,7 @@
 #include <string>
 #include <cstring>
 #include <cstdlib>
-// 注意（S2 起）：本头不再 include dut_top.h —— 只有 dut 适配器与 sim_main 需要认识
-// Verilator 顶层类型；这里放的是 DPI 声明与日志宏，引擎/调试/内存层都用得上。
 
-// 编译期开关统一在 simconfig.h（显式 0/1），不再从 NEMU 的 autoconf.h 取
 #define SIM_INFO 1
 #define ALWAYS_RUN 0
 

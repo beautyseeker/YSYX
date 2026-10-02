@@ -1,7 +1,7 @@
 # =============================================================================
 # 仿真平台构建脚本
-#   npc - 核 + 简易 Xbar/RAM/UART，快速验证正确性与核内性能（默认）
-#   soc - 核接入 ysyxSoC，含 MROM/FLASH/PSRAM/SDRAM 等真实外设时序
+#   npc - 核 + 简易 Xbar/RAM/UART，快速验证核正确性与核内性能（默认）
+#   soc - 核接入 ysyxSoC总线桥，含 MROM/UART/FLASH/PSRAM/SDRAM 等真实外设时序
 # =============================================================================
 
 .DEFAULT_GOAL := help
@@ -22,9 +22,9 @@ override TRACE := $(if $(filter 1,$(TRACE)),1,0)
 override PERF  := $(if $(filter 0,$(PERF)),0,1)
 override BATCH := $(if $(filter 0,$(BATCH)),0,1)
 
-# 仿真器功能开关（0/1）：默认值与语义见 simenv/include/simconfig.h
+# 仿真器功能开关（0/1）：默认值与语义见 simenv/include/BuildConfig.h
 #   make ITRACE=1 MTRACE=1 ... ；RT_CHECK=0 关掉运行期自检
-ITRACE     ?= 0
+ITRACE     ?= 1
 MTRACE     ?= 0
 DTRACE     ?= 0
 FTRACE     ?= 0
@@ -179,7 +179,7 @@ SIM_MAIN   := $(SIM_HOME)/sim_main.cpp
 SIM_SRCS := $(shell find $(SIM_HOME)/src -name '*.cpp' -o -name '*.c' 2>/dev/null | sort)
 SIM_SRCS := $(filter-out $(SIM_HOME)/src/platform/%,$(SIM_SRCS))
 SIM_SRCS += $(SIM_HOME)/src/platform/$(PLATFORM).cpp
-# 头文件也要进依赖：否则改了 simenv/include/*.h（如 simconfig.h）会被"已是最新"放过，
+# 头文件也要进依赖：否则改了 simenv/include/*.h（如 BuildConfig.h）会被"已是最新"放过，
 SIM_HDRS := $(shell find $(SIM_HOME)/include -name '*.h' -o -name '*.hpp' 2>/dev/null | sort)
 LDFLAGS_SIM := -lcapstone -lreadline -lhistory -ldl
 

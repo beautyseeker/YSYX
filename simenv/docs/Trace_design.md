@@ -1,13 +1,16 @@
 # Trace 设计（simenv）
 
-> **状态**：v0.3（2026-10-01）。**T1–T4 已交付并实测**（证据见 §11 与 [refactor-history.md](refactor-history.md) §10）。
+> **状态**：v0.4（2026-10-02）。**T1–T4 已交付并实测**（证据见 §11 与 [refactor-history.md](refactor-history.md) §10）。
 > 落地时对本文档的订正/偏差都标了「**T2/T3/T4 订正**」，逐条可查。
+> **v0.4 订正（格式修正）**：环文件改成**纯文本定宽行**（v1 把结构化字段堆在每槽前 32 B，导致文件不能
+> `cat`/`grep`、编辑器里是乱码，违反 §1 第 1 条）。新布局见 §4.1，决策 #12 的订正见 §10。
 > **§10 的 12 条已敲定**（决策表见 §10；其中 #11 改为“彻底移除旧 TRACE 逻辑”）；看不懂的 4 条见 §14 白话解释。
 > 实施顺序与验收判据在 §11。
 
 仿真器的 trace 不是"日志越多越好"，而是**崩溃时能回答"最后发生了什么"**：
 
-1. 一条记录一行、定长定列、无颜色码，可 `grep` / `awk` / `sort`；
+1. 一条记录一行、定长定列、无颜色码，可 `grep` / `awk` / `sort`；**且文件本身就是纯文本**
+   （直接在编辑器里看/搜，不需要专用脚本看日志 —— 所以环里**不许**放二进制字段）；
 2. 只保留最近 N 条（环形），N 与开关在编译期定；
 3. **崩溃时不需要任何 flush 就能保住现场**（这是选 mmap 落盘的决定性理由）；
 4. 崩溃现场 = 最后 N 条里 `I/M/D/E` 的**交错顺序**，而不是按类型分文件。
@@ -305,46 +308,50 @@ F 000212560 000053196 800000d4 00008067 ret   main+0x44  depth=1 ->0x80000044
 
 ## 4. 环形缓冲与落盘（mmap 环形文件）
 
-### 4.1 文件布局
+### 4.1 文件布局（**纯文本**：两行头 + 定宽行）
 
 ```
-offset 0    : header（256 B）
-offset 256  : entry[0] ... entry[N-1]（每条 192 B）
+offset 0    : header（256 B）= 注释行 192 B + 计数行 64 B
+offset 256  : entry[0] ... entry[N-1]（每条 192 B = 191 字符 + '\n'）
+```
+
+文件里**没有一个二进制字段、也没有一个 NUL 字节** —— 它就是一份普通的定宽文本日志：编辑器里直接翻、
+`grep`/`awk`/`sort`/`wc -l` 都能用，**不需要任何专用脚本**。前两行长这样（npc + ITRACE 跑 dummy 实测）：
+
+```
+#SIMTRACE v2 ring=1024 kinds=IE isa=riscv32e plat=npc build=Oct  2 2026 11:33:39 prog=dummy args=ring=1024
+count=00000000000000000555 next=00000000000000000555
+I 0000000001 0000000001 8000000c 038000ef ; ra<=0x80000010
+I 0000000005 0000000002 80000044 ff410113  -0xc ; sp<=0x80008ff4
 ```
 
 ```c
-struct TraceFileHeader {          /* 256 B */
-  char     magic[16];             /* "SIMTRACE" + NUL 填充 */
-  uint32_t version;               /* 1 */
-  uint32_t entry_size;            /* 192 */
-  uint32_t nents;                 /* 环容量 = TRACE_RING */
-  uint32_t kind_mask;             /* 使能的 kind 集合 */
-  char     isa[16];               /* riscv32e */
-  char     platform[16];          /* npc / soc */
-  char     prog[64];              /* 镜像名（去扩展名/去后缀） */
-  char     build_time[32];        /* __DATE__ " " __TIME__ */
-  char     args[64];              /* 关键 TRACE_* 参数摘要，便于复现 */
-  uint64_t count;                 /* 已写入总条数（先写 entry 再更新它） */
-  uint64_t next;                  /* 下一条写入位置 = count % nents */
-  uint64_t reserved[2];           /* 补足 256 B */
-};
+/* 头部两行也是文本：字段名可 grep，定宽十进制便于正则/排序 */
+char head[192];    /* "#SIMTRACE v2 ring=… kinds=… isa=… plat=… build=… prog=… args=…" + 空格填充 + '\n' */
+char stats[64];    /* "count=000…555 next=000…555" + 空格填充 + '\n'（先写记录、后写它） */
 
-struct TraceEntry {               /* 192 B，定长 */
-  uint32_t kind;
-  uint32_t pc;
-  uint32_t inst;
-  int32_t  len;                   /* 访存/指令字节数（I 行 = 4；非访存类 = 0） */
-  uint64_t cycle;
-  uint64_t inst_nr;
-  char     text[160];             /* 已格式化的一行（不含 ANSI/换行） */
-};
+/* 每条记录 = 一整行：191 字符（不足用**空格**补齐）+ '\n' */
+char line[192];
 ```
 
-- 尺寸：1024 × 192 B + 256 B ≈ 192 KB；`TRACE_RING` 可调（编译期）。
-- header 里 `prog[64]` 之后是 `build_time[32]`、`args[64]`、`count`、`next`，末尾用 `reserved[2]` 补足 256 B；entry 与 header 的尺寸都有 `static_assert` 钉死（`core/Trace.hpp`）。**文本自带 NUL 结尾，所以 `len` 是访存字节数、不是文本长度**（§4.1 早期草案把这里写成"text 有效长度"，T1 实现时按 §3.2 的用法校正）。
-- 环满后覆盖最旧；dump 时从 `next` 起按环形序输出，天然是时间顺序。
-- 结构化字段与文本**同时存**：文本给人看/dump，结构化给将来的机器分析（统计、过滤、Perf 对照）；每条多几十字节，可接受。
-- 顺序保证：先写 entry、再更新 `count/next`（8 字节对齐写），崩溃时最多丢"正在写的那一条"，不会把半个条目当有效数据。
+- 尺寸：1024 × 192 B + 256 B = **196864 B**（≈192 KB）；`TRACE_RING` 可调（编译期）。
+- **为什么不留结构化二进制字段**（v1 曾把 `kind/pc/inst/len/cycle/inst_nr` 堆在每槽前 32 B，见 §10 决策 #12 的订正）：
+  那等于交出一个**只能靠专用脚本读**的文件 —— `cat` 时数字段与 NUL 填充混进可读行之间（非法 UTF-8 显示成乱码）、
+  `grep` 会把它判成 binary、编辑器里根本看不了，**直接违反本文档 §1 第 1 条**。而 `kind`/`cycle`/`inst_nr`/`pc`/`inst`
+  本来就在每行的**定宽文本列**里（`I ` + cycle(10) + inst_nr(10) + pc(8) + inst(8) + body），二进制那份是纯冗余。
+- **定宽 + 空格填充**是"环能 O(1) 定位第 i 槽"的前提；空格在编辑器/grep 里不可见，列位置仍然固定，
+  所以 `grep -c '^I '`、`awk '{print $2}'`、`sort -n -k2` 都照常可用。
+- 每行末尾的 '\n' 是**最后**写的一个字节 → 任何时刻（含被 `kill -9` 撕在半路）槽里都是一行完整文本，
+  不会出现"半行 + 旧尾巴"。
+- 顺序：环装满之前物理顺序 = 时间顺序；**环满之后**文件是从最旧一条起算的一圈（`count`/`next` 记着写到哪了）。
+  要时间序就 `sort -n -k2 <file> | tail`（第 2 列是 cycle），或者用程序自己的 dump（已按时间序）。
+- 未用到的槽是**空行**（191 空格 + '\n'）：`wc -l` 恒为 `N + 2`，`行数 - 2 - 记录数 = 空闲槽数`。
+- 计数行是定宽 20 位十进制：覆盖写不会"越写越短"，`grep -o 'count=[0-9]*'` 即可拿总条数。
+- 每次 run 覆盖整份文件（头两行 + 全部槽），所以文件里只有本次 run 的记录。
+- 顺序保证：**先写记录行、再更新计数行**；崩溃最多丢"正在写的那一条"，不会把半行当有效数据。
+  （相比 v1 的"两次 8 字节对齐写"，计数行现在是 53 B 文本、理论上可被撕 → 条目本身不受影响，
+  计数行读不出时按"数所有以 `I/M/D/E ` 开头的行"兜底。）
+
 
 ### 4.2 为什么是 mmap（崩溃安全）
 
@@ -366,7 +373,8 @@ struct TraceEntry {               /* 192 B，定长 */
 - 崩溃/诊断路径（`report_diagnostics()`）→ 把环按时间序打到 stdout，首尾各一行说明（`---- trace (last N) ----` / `---- end of trace ----`）。
 - 正常结束：默认**不再 dump 到 stdout**（避免把 MTRACE 的 stdout 变成长篇，也保住 T1 的逐字节基线）；要 dump 就 `TRACE_DUMP=1`。
 - `TRACE_STDOUT=1`：逐条刷屏（性能与对拍后果自担），只用于交互式调试。
-- 文件里**永远是无颜色码的纯文本**；stdout 可加颜色。
+- 文件里**永远是无颜色码的纯文本**；stdout 可加颜色。v0.4 起文件本身也是**能直接看**的定宽文本
+  （无二进制字段、无 NUL、无 ANSI），`cat`/编辑器/`grep` 都行（§4.1）。
 
 > **T2/T3 落地（dump 的时机与次数）**
 > * **一段环只 dump 一次**（`Tracer::dump()` 里有 `dumped_` 判据）：看门狗路径会先经 `perf_report()`（可能因
@@ -524,7 +532,7 @@ Verilator 不能"回溯"，但有成熟替代：
 | 9 | WaveTrace 方案 | **按推荐**：滚动分片（§14.4） | §5 不变 |
 | 10 | 文档位置 | **`simenv/docs/Trace_design.md`** | 已就位；README 文档地图与目录树已登记 |
 | 11 | 旧 TRACE 逻辑 | **彻底移除、全部搬进 `Tracer`，不留双轨** | 见 §10.1；§3.5 / §8 / §11 已同步 |
-| 12 | 条目结构 | **结构化字段 + 文本同时存** | §4.1 不变 |
+| 12 | 条目结构 | ~~结构化字段 + 文本同时存~~ **v0.4 订正：只存"定宽文本行"**（结构化字段本来就在文本列里；二进制那份让文件不能 `cat`/`grep`/编辑器查看） | §4.1 |
 
 ### 10.1 #11 的落地口径（本设计唯一的有意破坏性变更）
 
@@ -573,7 +581,7 @@ Verilator 不能"回溯"，但有成熟替代：
 |---|---|
 | T2：dummy 的 `putch` 循环能看到 `M`/`D` 记录 | 环文件 `count=133`、`kind_mask=0xe`；解出的内容 **M=107 / D=26**，与 T0 预测（66 load + 41 RAM store；26 次 UART 写）**逐个吻合** |
 | T2：短 `CYCLES`/`STALL` 下能复现 `E` 事件 | `CYCLES=500` 跑 dummy → dump 末行 `E 0000000500 0000000112 800000a4 00060793 watchdog: cycle budget CYCLES=500 exceeded`；`STALL=5` → `E 0000000018 0000000004 80000050 00112423 watchdog: no instruction committed in the last 5 cycles`；监视点（`w $pc` + `c`）→ `E … watchpoint #0 $pc = 0x80000044`；BAD TRAP（自造 `addi a0,x0,1; ebreak` 镜像）→ `E 0000000151 0000000038 800000a4 00100073 BAD TRAP exit code=1` |
-| T2：环文件可读、顺序正确 | 自写解析器逐条读：header（magic/version/entry_size=192/nents=1024/isa/platform/prog/build_time/args）+ `count/next` 与条目内容一致；`cycle/inst_nr` 单调不减，`E` 行是该场景的最后一拍 |
+| T2：环文件可读、顺序正确 | 自写解析器逐条读：header（magic/version/entry_size=192/nents=1024/isa/platform/prog/build_time/args）+ `count/next` 与条目内容一致；`cycle/inst_nr` 单调不减，`E` 行是该场景的最后一拍（**v0.4 订正**：头部已是文本行 `#SIMTRACE v2 …` + `count=… next=…`，按 §4.1 读，`grep` 即可） |
 | T3：过滤参数生效 | `TRACE_KINDS=M` → `kind_mask=0x2`、环里只有 107 条 M；`TRACE_KINDS=D` → `0x4`、只有 26 条 D；`TRACE_FROM_INST=500` → 17 条；`TRACE_FROM_CYCLE=2400` → 6 条；`TRACE_PC=80000098` → 26 条（全是该 pc 的写）；`TRACE_PC=80000020-80000050` → 3 M + 26 D（D 的 pc 落在区间内）；`TRACE_ADDR=80008f00-80008fff` → 15 条；参数非法一律 `ERROR: …` + `exit(1)`（6 个反例逐个验过） |
 | T3：`TRACE_KINDS=MD` 时"文件里没有 `I` 行且明显变小" | **口径订正**：环文件是定长的（196864 B），"变小"体现在 **`count` 与内容**：默认 133 条 → `TRACE_KINDS=M` 107 条 → `TRACE_KINDS=D` 26 条；`I` 行在 M/D-only 的构建里根本不存在（无 ITRACE 观察者），在 IMDE 构建里由过滤挡掉 |
 | T4：崩溃/看门狗结束时最后一片存在且能被 GTKWave 打开 | npc：`WAVE_SLICE=100 WAVE_KEEP=3` 跑完只剩 `_cat0023/24/25.vcd`，时间区间首尾相接（`#4600-4799`/`#4800-4999`/`#5000-5031`），三片 `vcd2fst` 严格解析通过；SoC：`WAVE_SLICE=2000 WAVE_KEEP=2` → 只剩 `_cat1307/1308.vcd`（各 4000 / 3652 个时间戳），同样解析通过 |
@@ -630,7 +638,7 @@ Verilator 不能"回溯"，但有成熟替代：
 - 波形：`verilated_vcd_c.cpp:135-190,182`、`verilated_vcd_c.h:120,286`
 - 实测规模：dummy 555 inst / 2485 cycles（CPI 4.48）；prime 53108 inst / 212509 cycles（CPI 4.00）
 - **T1 实测（2026-10-01）**：
-  - 环文件尺寸 = **196864 B = 256 + 1024×192**，与 §4.1 的布局逐字节吻合；header 里 `magic/version=1/entry_size=192/nents=1024/kind_mask=0x9(I|E)/isa/platform/prog` 全部正确。
+  - 环文件尺寸 = **196864 B = 256 + 1024×192**，与 §4.1 的布局逐字节吻合；头部两行 = `#SIMTRACE v2 ring=1024 kinds=IE isa=riscv32e plat=npc …` + `count=… next=…`（v0.4 后的口径；v1 当时是 `magic/version=1/entry_size=192/nents=1024/kind_mask=0x9(I|E)` 的二进制头，信息量等价）。
   - dummy 一条 I 行实例：`I 0000000001 0000000001 8000000c 038000ef ; ra<=0x80000010`（`body` 空 = 当前 capstone `dlopen` 库里助记符为空，见下条）。
   - 回绕：mersenne 跑完 `count=25370`、`next=794`（= 25370 mod 1024），覆盖最旧的语义正确。
   - 崩溃安全（§4.2 的验证）：`SIGSTOP` 一个仍在跑的进程时，**磁盘上已有 `count=258` 条**；`SIGKILL(-9)` 之后读到 `count=259` 且内容完整 —— 没有任何 flush/atexit/信号钩子参与。

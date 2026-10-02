@@ -32,7 +32,7 @@ public:
         const bool retire = !before.in_reset && before.fire;
         idle_cycles = retire ? 0 : idle_cycles + 1;
 
-        const Config &cfg = cpu.get_config();
+        const RunConfig &cfg = cpu.get_config();
         char reason[128];
         const char *hit = nullptr;
         if (cfg.stall_max() != 0 && idle_cycles >= cfg.stall_max()) {

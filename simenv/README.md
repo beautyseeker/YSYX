@@ -116,6 +116,16 @@ bash simenv/tests/run_smoke.sh --build
 `TRACE_*`/`WAVE_*` 的结果收在 [`include/core/Config.hpp`](include/core/Config.hpp) 的 `TraceConfig` 里。
 
 trace 产物（M/D/E 行与 `TRACE_*` 参数的完整说明）见 [docs/Trace_design.md](docs/Trace_design.md)；
+落盘的 `<isa>-<platform>-<prog>.trace` 是**纯文本**（头两行注释/计数 + 每条记录一整行、定宽 192 B），
+**不需要任何脚本**就能看：编辑器里直接打开、搜、过滤，或者：
+
+```bash
+head -2 simenv/build/npc-itrace/riscv32e-npc-dummy.trace  # 头：ring/kinds/isa/plat/build/prog + count/next
+grep -c '^I ' <file>                                       # 数 I 行（不要用 stdout 的行数，见设计文档 §3.5）
+grep -n '^E ' <file>                                       # 只看事件行（看门狗 / BAD TRAP / difftest 失配…）
+sort -n -k2 <file> | tail -20                              # 环绕过一圈后，按 cycle 列恢复时间序
+```
+
 崩溃现场怎么用：
 ```bash
 # 看门狗/异常退出时会自动把"最后 N 条"打到 stdout（I/M/D/E 交错）；要正常结束也看就用 TRACE_DUMP=1

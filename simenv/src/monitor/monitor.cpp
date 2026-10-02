@@ -77,7 +77,7 @@ void print_watchdog_state(Simlator* sim, const char* reason) {
 
 void sdb_set_batch_mode();
 
-static long load_img(const Config &cfg) {
+static long load_img(const RunConfig &cfg) {
   if (cfg.img_path().empty()) {
     Log("No image is given. Use the default build-in image.");
     return 4096; // built-in image size
@@ -90,12 +90,12 @@ static long load_img(const Config &cfg) {
 
 void init_monitor(int argc, char *argv[]) {
   Simlator &sim = Simlator::get_instance();
-  const Config &cfg = sim.get_config();
+  const RunConfig &cfg = sim.get_config();
 
   if (cfg.batch()) sdb_set_batch_mode();
   printf("Parsed arguments:log_file=%s, diff_so_file=%s, difftest_port=%d, elf_file=%s, img_file=%s\n",
-  Config::c_str_or_null(cfg.log_file()), Config::c_str_or_null(cfg.diff_so()), cfg.difftest_port(),
-  Config::c_str_or_null(cfg.elf_file()),
+  RunConfig::c_str_or_null(cfg.log_file()), RunConfig::c_str_or_null(cfg.diff_so()), cfg.difftest_port(),
+  RunConfig::c_str_or_null(cfg.elf_file()),
   cfg.img_path().empty() ? "(null)" : cfg.img_path().c_str());  // 未给镜像时旧代码印的就是 (null)
   /* Set random seed. */
   // init_rand();

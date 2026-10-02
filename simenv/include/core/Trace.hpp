@@ -3,7 +3,7 @@
 // Trace.hpp —— 统一 trace 基础设施（T1，设计见 docs/Trace_design.md）
 // =============================================================================
 
-#include "simconfig.h"
+#include "BuildConfig.h"
 #include "core/Config.hpp"   // T3：TRACE_* / WAVE_* 运行期参数（TraceConfig）
 #include <cstddef>
 #include <cstdint>
@@ -30,35 +30,22 @@ const char *trace_kind_name(uint32_t kind);
 
 uint32_t trace_kinds_parse(const char *letters, char *err, size_t errcap);
 
-static constexpr uint32_t kTraceTextMax    = 160;   // entry.text 容量
-static constexpr uint32_t kTraceEntrySize  = 192;   // 4+4+4+4 + 8+8 + 160
-static constexpr uint32_t kTraceHeaderSize = 256;
+static constexpr uint32_t kTraceTextMax    = 160;   // 各 kind 的格式化缓冲（含 NUL）；也是一行文本的上限
+static constexpr uint32_t kTraceLineWidth  = 191;   // 环里一行的宽度（不足补**空格**）
+static constexpr uint32_t kTraceEntrySize  = kTraceLineWidth + 1;   // 191 + '\n' = 192（尺寸不变）
+static constexpr uint32_t kTraceHeaderText = 192;   // header 的注释行（≤190 内容 + 空格填充 + '\n'）
+static constexpr uint32_t kTraceHeaderStats = 64;   // header 的计数行（"count=... next=...\n"）
+static constexpr uint32_t kTraceHeaderSize = kTraceHeaderText + kTraceHeaderStats;  // 256
 
 struct TraceEntry {
-    uint32_t kind;              // TraceKind 位（单条记录只会有一位）
-    uint32_t pc;
-    uint32_t inst;              // 机器指令
-    int32_t  len;               // 访存/指令字节数（I 行 = 4，非访存类 = 0）
-    uint64_t cycle;             // 口径 = statistic.cycle_nr
-    uint64_t inst_nr;           // 口径 = statistic.inst_nr（第几条**退休**指令）
-    char     text[kTraceTextMax];  // §3.1 格式的一整行：无 ANSI、无制表符、无换行
+    char line[kTraceEntrySize];   // 定宽文本行：空格填充 + '\n'（文件里**不含任何 NUL 字节**）
 };
 static_assert(sizeof(TraceEntry) == kTraceEntrySize, "TraceEntry must stay 192 B");
 
+// header 同样全是文本：两行注释/计数（都对人类可读，也能正则解析）。
 struct TraceFileHeader {
-    char     magic[16];         // "SIMTRACE" + NUL 填充
-    uint32_t version;           // 1
-    uint32_t entry_size;        // kTraceEntrySize
-    uint32_t nents;             // 环容量 = TRACE_RING
-    uint32_t kind_mask;         // 本次使能的 kind 集合
-    char     isa[16];           // riscv32e
-    char     platform[16];      // npc / soc
-    char     prog[64];          // 镜像名（去扩展名/去 -<isa>-<platform> 后缀）
-    char     build_time[32];    // __DATE__ " " __TIME__
-    char     args[64];          // TRACE_* 参数摘要（T3 起填），便于复现
-    uint64_t count;             // 已写入总条数（先写 entry、再更新它，§4.1 的顺序保证）
-    uint64_t next;              // 下一条写入位置 = count % nents
-    uint64_t reserved[2];       // 补足 256 B
+    char head[kTraceHeaderText];    // "#SIMTRACE v2 ring=1024 kinds=IMDE isa=... prog=... args=..." + '\n'
+    char stats[kTraceHeaderStats];  // "count=0000000000000000555 next=0000000000000000555\n"
 };
 static_assert(sizeof(TraceFileHeader) == kTraceHeaderSize, "TraceFileHeader must stay 256 B");
 
@@ -134,6 +121,7 @@ private:
     bool open();        // 建/清空环形文件并 mmap（幂等；失败则本 run 退化为不记，不炸仿真）
     void build_path();  // TRACE_FILE= 参数 > TRACE_FILE 环境变量 > SIM_BIN_DIR > /proc/self/exe
     bool wanted_full(const Record &r) const;   // record() 里的兜底过滤（调用方漏判也不会记错）
+    void set_stats(TraceFileHeader *h, uint64_t count, uint64_t next);  // 覆盖计数行（定宽文本）
     TraceFileHeader *hdr() const { return (TraceFileHeader *)map_; }
     TraceEntry *entry(uint64_t idx) const;
 

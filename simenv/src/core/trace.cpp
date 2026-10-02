@@ -324,25 +324,57 @@ bool Tracer::open() {
     }
     map_ = p;
 
-    // header 每次 run 重写（count 归零）+ entry 区清零：文件里只有本次 run 的记录，
-    // 语义最清楚（环的容量固定，重跑覆盖上一次的内容）。
+    // header 每次 run 重写：文件里只有本次 run 的记录（环的容量固定，重跑覆盖上一次的内容）。
+    // 它也是**纯文本**（注释行 + 计数行），所以整份文件从头到尾都能 cat/grep/编辑器打开。
     TraceFileHeader *h = hdr();
-    memset(h, 0, kTraceHeaderSize);
-    memset((char *)map_ + kTraceHeaderSize, 0, map_size_ - kTraceHeaderSize);
-    memcpy(h->magic, "SIMTRACE", 9);
-    h->version = 1;
-    h->entry_size = kTraceEntrySize;
-    h->nents = (uint32_t)nents;
-    h->kind_mask = kinds_;
-    snprintf(h->isa, sizeof(h->isa), "%s", str(ISA));
-    snprintf(h->platform, sizeof(h->platform), "%s", str(PLATFORM));
-    snprintf(h->prog, sizeof(h->prog), "%s", (prog_[0] != '\0') ? prog_ : "builtin");
-    snprintf(h->build_time, sizeof(h->build_time), "%s %s", __DATE__, __TIME__);
-    snprintf(h->args, sizeof(h->args), "ring=%u", (unsigned)nents);
-    h->count = 0;
-    h->next = 0;
+    char isa_s[16], plat_s[16], prog_s[64], bt_s[32], args_s[64], kinds_s[8];
+    snprintf(isa_s, sizeof(isa_s), "%s", str(ISA));
+    snprintf(plat_s, sizeof(plat_s), "%s", str(PLATFORM));
+    snprintf(prog_s, sizeof(prog_s), "%s", (prog_[0] != '\0') ? prog_ : "builtin");
+    snprintf(bt_s, sizeof(bt_s), "%s %s", __DATE__, __TIME__);
+    snprintf(args_s, sizeof(args_s), "ring=%u", (unsigned)nents);
+    kind_letters(kinds_, kinds_s, sizeof(kinds_s));
+
+    // ① 注释行：人类可读的 run 摘要。宽度钉死（余下补空格、末尾 '\n'），不留 NUL。
+    char *head = h->head;
+    memset(head, ' ', kTraceHeaderText);
+    int hn = snprintf(head, (size_t)kTraceHeaderText - 1,
+                      "#SIMTRACE v2 ring=%u kinds=%.5s isa=%.15s plat=%.15s build=%.21s"
+                      " prog=%.31s args=%.23s",
+                      (unsigned)nents, kinds_s, isa_s, plat_s, bt_s, prog_s, args_s);
+    if (hn < 0) {
+        hn = 0;
+    }
+    if ((size_t)hn > (size_t)kTraceHeaderText - 2) {
+        hn = (int)kTraceHeaderText - 2;              // 兜底：极端长 prog 只截断，不破坏行结构
+    }
+    memset(head + hn, ' ', (size_t)kTraceHeaderText - 1 - (size_t)hn);  // 盖掉 snprintf 的 NUL
+    head[kTraceHeaderText - 1] = '\n';
+
+    // ② 计数行：定宽十进制（机器可读 + 人可读），最后写 → §4.1 的顺序保证。
+    set_stats(h, 0, 0);
+
+    // ③ entry 区：每个槽预置成"空行"（191 空格 + '\n'）。这样**文件里一个 NUL 都没有**
+    //    （否则 grep 会把文件判成 binary、编辑器里未用到的尾巴会显示成一片乱码）。
+    for (size_t i = 0; i < nents; ++i) {
+        TraceEntry *e = entry(i);
+        memset(e->line, ' ', kTraceLineWidth);
+        e->line[kTraceLineWidth] = '\n';
+    }
     count_ = 0;
     return true;
+}
+
+// 计数行：两条数字都是定宽 20 位十进制（长度恒定 → 覆盖写不会"越写越短"）。
+// 行的 '\n' 钉在字段最后一字节、其余补空格：既是纯文本（无 NUL），又保证下一个
+// "视觉行"正好从 entry[0] 开始（否则该行的尾部空格会把首条记录顶出 11 个空格）。
+void Tracer::set_stats(TraceFileHeader *h, uint64_t count, uint64_t next) {
+    char buf[kTraceHeaderStats];
+    snprintf(buf, sizeof(buf) - 1, "count=%020" PRIu64 " next=%020" PRIu64, count, next);
+    size_t n = strlen(buf);
+    memcpy(h->stats, buf, n);
+    memset(h->stats + n, ' ', sizeof(h->stats) - 1 - n);
+    h->stats[sizeof(h->stats) - 1] = '\n';
 }
 
 void Tracer::record(const Record &r) {
@@ -357,16 +389,11 @@ void Tracer::record(const Record &r) {
         return;
     }
 
-    TraceFileHeader *h = hdr();
-    TraceEntry *e = entry(h->count % h->nents);
-    e->kind = r.kind;
-    e->pc = r.pc;
-    e->inst = r.inst;
-    e->len = r.len;
-    e->cycle = r.cycle;
-    e->inst_nr = r.inst_nr;
+    TraceEntry *e = entry(count_ % (uint64_t)TRACE_RING);
 
-    // 定长拷贝：超长在尾部标 '~'（§3.1），无论哪种情况 text 都以 NUL 结尾
+    // 拼成"定宽文本行"再一次性拷进槽：超长在尾部标 '~'（§3.1），余下补空格、末尾 '\n'。
+    // 任何时刻槽里都是一行完整文本 —— 撕裂最多让这一行内容旧/混，不会出现"半个条目"。
+    char line[kTraceEntrySize];
     size_t n = 0;
     while (n < kTraceTextMax && r.text[n] != '\0') {
         ++n;
@@ -375,17 +402,17 @@ void Tracer::record(const Record &r) {
     if (cut) {
         n = kTraceTextMax - 2;
     }
-    memcpy(e->text, r.text, n);
+    memcpy(line, r.text, n);
     if (cut) {
-        e->text[n++] = '~';
+        line[n++] = '~';
     }
-    e->text[n] = '\0';
+    memset(line + n, ' ', kTraceLineWidth - n);
+    line[kTraceLineWidth] = '\n';
+    memcpy(e->line, line, sizeof(line));
 
-    // 顺序保证（§4.1）：**先写 entry、再更新 count/next**。崩溃最多丢"正在写的那一条"，
-    // 不会把半个条目当成有效数据；两个更新都是 8 字节对齐的单次写。
-    h->count = h->count + 1;
-    h->next = h->count % h->nents;
-    count_ = h->count;
+    // 顺序保证（§4.1）：**先写 entry、再更新计数行**。崩溃最多丢"正在写的那一条"。
+    count_ += 1;
+    set_stats(hdr(), count_, count_ % (uint64_t)TRACE_RING);
 
     if (r.echo != nullptr) {
         fputs(r.echo, stdout);  // 历史回显：调用方给的字节原样输出（含 ANSI 与换行）
@@ -431,17 +458,21 @@ void Tracer::dump(FILE *fp) {
     if (map_ == nullptr || dumped_) {
         return;
     }
-    TraceFileHeader *h = hdr();
-    const uint64_t nents = h->nents;
-    if (nents == 0 || h->count == 0) {
+    if (count_ == 0) {
         return;
     }
-    const uint64_t n = (h->count < nents) ? h->count : nents;
-    const uint64_t start = (h->count - n) % nents;  // 最旧的一条
+    const uint64_t nents = (uint64_t)TRACE_RING;
+    const uint64_t n = (count_ < nents) ? count_ : nents;
+    const uint64_t start = (count_ - n) % nents;  // 最旧的一条
 
     fprintf(fp, "---- trace (last %" PRIu64 ") ----\n", n);
     for (uint64_t i = 0; i < n; ++i) {
-        fprintf(fp, "%s\n", entry((start + i) % nents)->text);
+        const char *s = entry((start + i) % nents)->line;
+        size_t len = kTraceLineWidth;             // 去掉定宽填充：stdout 上不留行尾空白
+        while (len > 0 && s[len - 1] == ' ') {
+            --len;
+        }
+        fprintf(fp, "%.*s\n", (int)len, s);
     }
     fprintf(fp, "---- end of trace ----\n");
     fflush(fp);

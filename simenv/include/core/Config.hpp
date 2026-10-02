@@ -10,12 +10,6 @@
 // 看门狗默认阈值：连续多少个周期没有指令退休，就认为程序跑飞或核/总线卡死。
 constexpr uint64_t kDefaultStallCycles = 200000;
 
-// -----------------------------------------------------------------------------
-// Trace / WaveTrace 运行期参数（T3；设计见 docs/Trace_design.md §3.4/§7）。
-// 语义：**未给出 = nullopt / 默认值**；`given` 只用于"要不要回显一行摘要"（§3.5：
-// 默认跑法零新增 stdout 行）。编译期开关（SIM_*TRACE / TRACE_RING / SIM_BIN_DIR）
-// 不在这里 —— 它们仍是 simconfig.h + Makefile 的事。
-// -----------------------------------------------------------------------------
 struct TraceConfig {
     bool                       given = false;   // 显式给过任何 TRACE_*/WAVE_* 参数
     std::optional<std::string> file;            // TRACE_FILE=<path>
@@ -30,10 +24,8 @@ struct TraceConfig {
     int                        wave_keep  = 4;     // WAVE_KEEP=<k>：只留最近 k 片
 };
 
-class Config {
+class RunConfig {
 public:
-    // 命令行解析（唯一入口）：由 Simlator::init() 调一次。就地读 argv，不重排
-    // （getopt_long 的 "-" 前缀模式按原顺序把非选项作为 code 1 返回）。
     void parse(int argc, char **argv);
 
     // --- 镜像 ---

@@ -1,7 +1,7 @@
 #ifndef __SIMULATOR_HPP__
 #define __SIMULATOR_HPP__
 
-#include "simconfig.h"
+#include "BuildConfig.h"
 #include "core/Config.hpp"     // 运行期配置（S4）：命令行解析的唯一入口
 #include "core/IDut.hpp"       // DUT 边界契约：引擎**只**经它访问被测设计
 #include "core/Observer.hpp"   // 每拍观察者（S3）：difftest / 监视点 / ITRACE / 看门狗
@@ -63,7 +63,7 @@ class Simlator {
 private:
     CPU_Statistic statistic{};
     Tracer tracer;
-    Config config;
+    RunConfig config;
     DUT_data dut_data{};
     NPC_State npc_state{};
     SimState sim_state;
@@ -139,7 +139,7 @@ public:
     NPC_State &get_npc_state() { return npc_state; } // 监视点 / ITRACE 读写 logbuf
     Tracer &get_tracer() { return tracer; }
     // 运行期配置（CYCLES/STALL 阈值等）：观察者只读（看门狗读 stall_max() / cycle_max()）
-    const Config &get_config() const { return config; }
+    const RunConfig &get_config() const { return config; }
     const char *get_img_name() const { return config.img_name().c_str(); }
     const char *get_img_path() const { return config.img_path().c_str(); }
 

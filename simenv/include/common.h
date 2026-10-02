@@ -10,7 +10,7 @@
 #include <inttypes.h>
 // 仿真器编译期配置（开关/地址空间/ISA 参数）。
 // NPC/SoC 仿真器的行为（详见 README §5）。
-#include "simconfig.h"
+#include "BuildConfig.h"
 
 // utils.h
 #define ANSI_FG_BLACK   "\33[1;30m"
@@ -38,7 +38,6 @@
     printf(__VA_ARGS__);
 
 
-// memory.h（地址空间由 simconfig.h 的 SIM_MBASE/SIM_MSIZE 决定，不再跟 NEMU 走）
 #define PMEM_LEFT  ((paddr_t)SIM_MBASE)
 #define PMEM_RIGHT ((paddr_t)SIM_MBASE + SIM_MSIZE - 1)
 #define RESET_VECTOR (PMEM_LEFT + SIM_PC_RESET_OFFSET)
@@ -92,29 +91,6 @@
 #define concat3(x, y, z) concat(concat(x, y), z)
 #define concat4(x, y, z, w) concat3(concat(x, y), z, w)
 #define concat5(x, y, z, v, w) concat4(concat(x, y), z, v, w)
-
-// =============================================================================
-// ⚠ 使用约定（本项目，S1 起）：判「开关是否打开」只允许 IFONE / IFZERO / #if
-// -----------------------------------------------------------------------------
-// 本项目的编译期开关全部显式定义为 0 或 1（见 simconfig.h 与 npc/Makefile），
-// 因此每个开关**永远处于「已定义」状态**（关掉时也是 -DSIM_XXX=0）。所以：
-//   ✅ 推荐 #if SIM_XXX / #if !SIM_XXX   （配合 -Wundef，宏名拼错会编译告警）
-//   ✅ 允许 IFONE(SIM_XXX, 开分支) / IFZERO(SIM_XXX, 关分支)  —— 判 ==1 / ==0
-//   ❌ 禁用 IFDEF / IFNDEF / MUXDEF / MUXNDEF / ISDEF / ISNDEF / isdef()
-//          —— 它们判的是「是否定义」，在本项目里恒为真
-// 禁用原因（三条都可自证）：
-//   1) 开关恒「已定义」→ IFDEF/MUXDEF 在本项目里**恒真**：`make ITRACE=0` 会无声失效
-//      （自证：`gcc -DSIM_ITRACE=0` 时 ISDEF(SIM_ITRACE) 仍是 1，IFDEF 分支照旧保留）。
-//      NEMU 那边之所以成立，是因为它的 Kconfig 只把打开的项写进 autoconf.h、关闭的项不写
-//      （如 nemu/include/generated/autoconf.h 里并没有 CONFIG_ITRACE）；simenv 不是这个模型。
-//   2) MUXDEF 靠宏拼接（__P_DEF_* + CHOOSE2nd）判定：宏名拼错会被当成「未定义」而**静默
-//      走 else 分支**，-Wundef 管不到；`#if SIM_XXX` 则会被 -Wundef 直接点出来
-//      （这正是 README §5.1(b)「幽灵开关」事故的同一根因）。
-//   3) MUXDEF(m, X, Y) 的 X/Y 里若出现顶层逗号会破坏判定（MUX_WITH_COMMA 名字的由来）。
-// 这几个宏仍保留在此，是给「表达式位置选值」用的，例如：
-//   const char *s = IFONE(SIM_ITRACE, "y", "n");     // 比 #if 需要写两遍更省事
-// 但**新增/改动的代码不要再用 ❌ 那一排**。
-// =============================================================================
 
 // macro testing
 // See https://stackoverflow.com/questions/26099745/test-if-preprocessor-symbol-is-defined-inside-macro

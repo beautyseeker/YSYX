@@ -81,7 +81,7 @@ bool to_bool01(const char *s, const std::string &what) {
 
 }  // namespace
 
-void Config::parse(int argc, char **argv) {
+void RunConfig::parse(int argc, char **argv) {
     prog_ = (argc > 0) ? argv[0] : "npc";
     const char *vcd_env = getenv("VCD_FILE");
     vcd_file_ = (vcd_env != nullptr && vcd_env[0] != '\0') ? vcd_env : "waveform.vcd";
@@ -113,7 +113,7 @@ void Config::parse(int argc, char **argv) {
     img_name_ = std::filesystem::path(img_path_).filename().string();
 }
 
-void Config::positional(const char *arg) {
+void RunConfig::positional(const char *arg) {
     if (arg[0] == '+') {
         return;  // +xxx=yyy：RTL 的 $value$plusargs，本文件不解释
     }
@@ -171,13 +171,13 @@ void Config::positional(const char *arg) {
     img_path_ = arg;
 }
 
-void Config::bad(const std::string &msg) const {
+void RunConfig::bad(const std::string &msg) const {
     fprintf(stderr, "ERROR: %s\n", msg.c_str());
     usage();
     exit(1);
 }
 
-void Config::usage() const {
+void RunConfig::usage() const {
     printf("Usage: %s [OPTION...] IMAGE\n\n", prog_.c_str());
     printf("\t-b,--batch              run with batch mode\n");
     printf("\t-l,--log=FILE           output log to FILE\n");

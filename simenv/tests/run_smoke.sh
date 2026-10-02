@@ -14,8 +14,9 @@
 set -u
 
 WB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BIN_NPC="$WB/npc/build/npc/sim_TopMiniRV"
-BIN_SOC="$WB/npc/build/SoC/sim_ysyxSoCFull"
+# 二进制/镜像目录（S5 起仿真器构建脚本在 simenv/，产物在 simenv/build/<PLATFORM><VARIANT>/）
+BIN_NPC="$WB/simenv/build/npc/sim_TopNPC"
+BIN_SOC="$WB/simenv/build/SoC/sim_ysyxSoCFull"
 CPU_BIN_DIR="$WB/am-kernels/tests/cpu-tests/build"
 AM_BIN_DIR="$WB/am-kernels/tests/am-tests/build"
 TIMEOUT="${TIMEOUT:-180}"
@@ -25,17 +26,17 @@ pass=0
 fail=0
 
 build() {
-  make -C "$WB/npc" ARCH=riscv32e-npc "$BIN_NPC" || return 1
-  make -C "$WB/npc" ARCH=riscv32e-SoC "$BIN_SOC" || return 1
+  make -C "$WB/simenv" ARCH=riscv32e-npc "$BIN_NPC" || return 1
+  make -C "$WB/simenv" ARCH=riscv32e-SoC "$BIN_SOC" || return 1
 }
 
 # T1（README §5.3 黄金判据）：在 nemu 的 autoconf.h 缺席的情况下，用独立 BUILD_DIR 从零
 # 编译两平台（独立目录是为了不复用旧 .o，否则测不出"编译期依赖"是否真的断了）。
 build_without_nemu_config() {
-  BIN_NPC="$WB/npc/build/npc-t1/sim_TopMiniRV"
-  BIN_SOC="$WB/npc/build/SoC-t1/sim_ysyxSoCFull"
-  make -C "$WB/npc" ARCH=riscv32e-npc BUILD_DIR="$WB/npc/build/npc-t1" "$BIN_NPC" || return 1
-  make -C "$WB/npc" ARCH=riscv32e-SoC BUILD_DIR="$WB/npc/build/SoC-t1" "$BIN_SOC" || return 1
+  BIN_NPC="$WB/simenv/build/npc-t1/sim_TopNPC"
+  BIN_SOC="$WB/simenv/build/SoC-t1/sim_ysyxSoCFull"
+  make -C "$WB/simenv" ARCH=riscv32e-npc BUILD_DIR="$WB/simenv/build/npc-t1" "$BIN_NPC" || return 1
+  make -C "$WB/simenv" ARCH=riscv32e-SoC BUILD_DIR="$WB/simenv/build/SoC-t1" "$BIN_SOC" || return 1
 }
 
 # T2（README §5.3）：simenv 源码里不应再有被当作宏使用的 NEMU CONFIG_*（注释里对历史的说明不算）
@@ -56,20 +57,20 @@ t2_check() {
 }
 
 # T6（防"静默不重建"）：--build 之后要求二进制**确实比所有输入源码新**。
-# 输入集 = $(SIM_BIN) 的真实前提（npc/Makefile:215 = VSRCS + SIM_MAIN + SIM_SRCS + SIM_HDRS），
-# 故意不含 README/测试脚本，否则"改了文档但没重编"会假失败；SoC 另按 npc/Makefile:92-93
-# 多两个 RTL 目录、并排除 NPC 本地仿真壳/外设；两个平台都还要排除**对方**的适配器文件
-# （src/platform/npc.cpp、src/platform/SoC.cpp 按 $(PLATFORM) 二选一编译）。
+# 输入集 = $(SIM_BIN) 的真实前提（simenv/Makefile 的 VSRCS + SIM_MAIN + SIM_SRCS + SIM_HDRS），
+# 故意不含 README/测试脚本，否则"改了文档但没重编"会假失败；SoC 另按 simenv/Makefile 的
+# VSRC_DIR/SOC_HOME 多两个 RTL 目录、并排除 NPC 本地仿真壳/外设；两个平台都还要排除
+# **对方**的适配器文件（src/platform/npc.cpp、src/platform/SoC.cpp 按 $(PLATFORM) 二选一编译）。
 # 踩过一次：BUILD_DIR 里混进空格（FEATURE_VARIANT 用了 "\"+换行）→ make 认不出目标 →
 # 一路"无需做任何事"，冒烟跑的还是旧二进制。
 t6_one() {
   local plat="$1" bin="$2" hits other
   local -a srcs=("$WB/simenv/src" "$WB/simenv/include" "$WB/simenv/sim_main.cpp"
-                 "$WB/npc/vsrc" "$WB/npc/include") excl=()
+                 "$WB/npc/vsrc/core") excl=()
   if [ "$plat" = "SoC" ]; then
     srcs+=("$WB/ysyxSoC/perip" "$WB/ysyxSoC/build")
     other=npc
-    excl=(! -name TopMiniRV.sv ! -name RAM.sv ! -name UART.sv ! -name Xbar.sv ! -name SimpleBus_if.sv)
+    excl=(! -name TopNPC.sv ! -name RAM.sv ! -name UART.sv ! -name Xbar.sv ! -name SimpleBus_if.sv)
   else
     other=SoC
   fi
@@ -100,31 +101,46 @@ t6_freshness_check() {
   fi
 }
 
-# T7（S3 验收，README §3.3/§6）：每拍功能（difftest / 监视点 / ITRACE / 看门狗）必须由观察者
-# 承担，不许再回到引擎主循环里。判据三条：
+# T7（S3 验收 + T1 加固，README §3.3/§6）：每拍功能（difftest / 监视点 / trace / 看门狗）必须
+# 由观察者承担，不许再回到引擎主循环里。判据四条：
 #   1) 引擎文件里不再调用这些功能的每拍入口（difftest_step / wp_scan_wp / print_watchdog_state
-#      / 反汇编与环缓冲入队）
-#   2) 引擎文件里不再有 SIM_DIFFTEST / SIM_WATCHPOINT（这两个功能已整个移出引擎）
+#      / 反汇编与 trace 入队）
+#   2) 引擎文件里不再有 SIM_DIFFTEST / SIM_WATCHPOINT，**也不再有 SIM_*TRACE**（T1 红线 1：
+#      trace 的开关只决定"有没有人来 record"，引擎不认识它）
 #   3) 观察者装配处（src/core/observers.cpp）四个工厂都在——防止"顺手注释掉一个还没人发现"
-# 注：**故意不检查** NPC.cpp 里的 `#if SIM_ITRACE` 两处（InstTracer 对象当前仍由引擎持有，
-# 见 Simlator.hpp 的 itracer 成员），把对象所有权也搬进观察者属于 S4 的所有权收敛。
+#   4) T1（决策 #11）：旧 ITRACE 私有环（InstTracer / iring_buf / IRING_SIZE / push_irring /
+#      print_irring / monitor/itrace.hpp）已整体删除，且不许以任何形式回流
+# 注1：修过一次"静默假通过"：原先 grep 的目标是 `$WB/simenv/src/NPC.cpp`（已改名 Simulator.cpp），
+#      加 2>/dev/null 把"文件不存在"吞掉 → hits 恒为空 → 这条检查永远 PASS。
+# 注2：还修过一次"注释行没被过滤"：原先用 `grep -vE ':[0-9]+:[[:space:]]*(//|\*)'` 去注释，这个式子
+#      只在 `grep -rn`（输出带 `文件:行号:` 前缀）时成立；对**单文件** grep 的行号前缀是 `214:`
+#      （前面没有冒号）→ 注释行从来不被过滤 → 注释里提一句旧名字就假 FAIL。现在统一改成
+#      "先用 sed 剥掉注释（`/*...*/` 与 `//`），再 grep"，两种形式都对。
 t7_check() {
-  echo "==> T7: 引擎里没有每拍功能代码（difftest/监视点/ITRACE/看门狗 = 观察者）"
-  local hits
-  hits="$(grep -nE 'difftest_step|wp_scan_wp|print_watchdog_state|push_irring|print_irring|disassemble|#if SIM_(DIFFTEST|WATCHPOINT)' \
-            "$WB/simenv/src/NPC.cpp" 2>/dev/null \
-          | grep -vE ':[0-9]+:[[:space:]]*(//|\*)' || true)"
+  echo "==> T7: 引擎里没有每拍功能代码（difftest/监视点/trace/看门狗 = 观察者）"
+  local strip='s@/\*([^*]|\*[^/])*\*/@@g; s@//.*$@@'
+  local hits legacy
+  # T2/T3 起：M/D/E 的记录入口（mtrace_* / dtrace_* / trace_event）也不许出现在引擎里 ——
+  # 事件驱动的那几类各自的归属点见 docs/Trace_design.md §2.2（平台 DPI 外壳 / 各诊断点）
+  hits="$(sed -E "$strip" "$WB/simenv/src/Simulator.cpp" 2>/dev/null \
+          | grep -nE 'difftest_step|wp_scan_wp|print_watchdog_state|trace_disassemble|trace_init_disasm|tracer\.record|mtrace_mem_read|mtrace_mem_write|mtrace_dbg_read|mtrace_dbg_write|dtrace_mmio_write|trace_event|#if SIM_(DIFFTEST|WATCHPOINT|ITRACE|MTRACE|DTRACE|FTRACE)' || true)"
+  legacy="$(grep -rlE 'InstTracer|iring_buf|IRING_SIZE|push_irring|print_irring|monitor/itrace\.hpp' \
+              "$WB/simenv/src" "$WB/simenv/include" 2>/dev/null \
+            | while IFS= read -r f; do
+                sed -E "$strip" "$f" | grep -nE 'InstTracer|iring_buf|IRING_SIZE|push_irring|print_irring|monitor/itrace\.hpp' | sed "s|^|$f:|"
+              done || true)"
   local missing=""
   for f in make_watchdog_observer make_difftest_observer make_watchpoint_observer make_itrace_observer; do
     grep -q "$f" "$WB/simenv/src/core/observers.cpp" 2>/dev/null || missing="$missing $f"
   done
-  if [ -n "$hits" ] || [ -n "$missing" ]; then
-    echo "[FAIL] T7: 引擎里仍有每拍功能代码，或装配处缺少工厂："
+  if [ -n "$hits" ] || [ -n "$legacy" ] || [ -n "$missing" ]; then
+    echo "[FAIL] T7: 引擎里仍有每拍功能代码 / 旧 ITRACE 环回流 / 装配处缺少工厂："
     [ -n "$hits" ] && printf '%s\n' "$hits" | sed 's/^/    | 引擎残留: /'
+    [ -n "$legacy" ] && printf '%s\n' "$legacy" | sed 's/^/    | 旧实现回流: /'
     [ -n "$missing" ] && echo "    | 装配处缺少:$missing"
     fail=$((fail + 1))
   else
-    echo "[PASS] T7: 引擎零每拍功能代码，四个观察者都在 src/core/observers.cpp 装配"
+    echo "[PASS] T7: 引擎零每拍功能代码（含零 #if SIM_*TRACE），旧 ITRACE 环已删净，四个观察者都在 src/core/observers.cpp 装配"
     pass=$((pass + 1))
   fi
 }

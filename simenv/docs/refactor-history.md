@@ -424,3 +424,52 @@ SMOKE_SLOW=1 ./simenv/tests/run_smoke.sh    # 追加 SoC 的 amtest（含 video�
    `cs_insn` 布局不同。**与本阶段无关**（S3/S4 的 `itrace.log` 同样如此），建议单独一笔修。
 
 
+
+## 11. 格式修正：trace 环文件改为纯文本定宽行（2026-10-02）
+
+### 11.1 问题（v1 的错）
+
+T1 起环文件是「每槽前 32 B 二进制结构化字段 + 160 B 文本」（[Trace_design.md](Trace_design.md) §10 决策 #12），
+后果是：`cat` 出来头 256 B 是二进制魔数/长度/计数字段（非法 UTF-8，显示成乱码），每条记录前 32 B 二进制
+（含 NUL）与可读文本混在一起 → **`grep` 把文件判成 binary、编辑器里读不了**，只能写专用脚本解析。
+
+这直接违反本设计 §1 第 1 条（"一条记录一行、定长定列，可 `grep`/`awk`/`sort`"）：日志是给人看的，
+"要跑脚本才能看"的日志等于没有。而 `kind/cycle/inst_nr/pc/inst` 在所有 kind 的行里**本来就有定宽文本列**，
+二进制那份是纯冗余（只为"将来做机器分析"而牺牲了可读性，得不偿失）。
+
+### 11.2 改了什么（v1 → v2，文件尺寸不变）
+
+| | v1 | v2 |
+|---|---|---|
+| header 256 B | 二进制：magic/version/entry_size/nents/kind_mask/isa/platform/prog/build_time/args/count/next | **两行 ASCII**：`#SIMTRACE v2 ring=1024 kinds=IE isa=… plat=… build=… prog=… args=…`（192 B，空格填充）+ `count=000…555 next=000…555`（64 B，定宽十进制） |
+| entry 192 B | `{kind,pc,inst,len,cycle,inst_nr}`（32 B）+ `text[160]` | **一整行**：191 字符（不足补**空格**）+ `'\n'` |
+| 文件里 NUL/二进制 | 有（每槽 32 B + 头 240 B） | **0 个**；未用到的槽 = 空行（191 空格 + `'\n'`） |
+| 撤销/回绕 | dump 按环形序 | 同（`count`/`next` 记在计数行里，`sort -n -k2` 也能还原时间序） |
+| 顺序保证 | 先写 entry 再写两个 8 字节对齐的 `count/next` | 先写整行、再覆盖计数行（53 B 定宽文本；撕裂只影响这一行，条目本身不受影响） |
+| 尺寸 | 256 + 1024×192 = **196864 B** | 同 |
+
+改的文件：`include/core/Trace.hpp`（常量/结构体 + 注释）、`src/core/trace.cpp`（`open()` 初始化、
+`record()` 拼行、`set_stats()`、`dump()` 去填充）、`docs/Trace_design.md`（§1/§4.1/§4.4/§10 #12/§11/§13）、
+`docs/DESIGN.md`（文件表一行）、`README.md`（"怎么看 .trace"）。
+
+**stdout 路径刻意保持逐字节一致**：`dump()` 打印时剪掉行尾空格填充，所以 `TRACE_DUMP=1` /
+看门狗 / BAD TRAP 打出来的"最后 N 条"与 v1 完全同形；`ITRACE=1` 的逐条回显（`Record::echo`）本来
+就走 `npc_state.logbuf`，未受影响。
+
+### 11.3 取证（本轮实测）
+
+- 构建：`build/npc`、`build/SoC`、`build/npc-noperf-itrace` 三处 `make` → `warning:` 计数 **0**。
+- dummy（ITRACE=1）：`file` → **ASCII text**；`NUL 字节 = 0`；尺寸 196864 B；`wc -l = 1026 = 2 + 1024`；
+  `grep -c '^I ' = 555`＝计数行的 `count=555`；`469` 行空行 = 1024−555 个空闲槽。
+- **崩溃现场**：`microbench` 跑 0.15 s 后 `kill -9` → 文件仍是 `ASCII text`、`NUL=0`、`wc -l = 1026`
+  （**没有任何半行**）；计数行 `count=72525 next=845`（= 72525 mod 1024 ✓）；文件物理顺序已转过一圈，
+  `sort -n -k2 <file> | tail -2` 得到真正的最后两条（`cycle` 333863 / 333867）。
+- `TRACE_DUMP=1`：`---- trace (last 555) ----` … `---- end of trace ----`，正文行无行尾空白。
+
+### 11.4 未采纳的方案
+
+- **变长文本 + `write()` 追加**：最像普通日志，但每条一个系统调用（热路径 ×2~5），
+  且"崩溃前最后 N 条"要额外 flush 才保得住 —— 正是 §4.2 选 mmap 环要避免的。
+- **保持二进制但配一个读取脚本**：本末倒置（脚本要维护、崩溃现场还得先找脚本、`grep` 依旧用不了）。
+- **只把文本区清干净（`memset` 尾部）**：解决不了前 32 B 二进制 + 头 256 B 的乱码，也解决不了排序。
+
