@@ -1,5 +1,5 @@
 #include "common.h"
-#include "npc.h"            // SIMERROR 等日志宏
+#include "dpi_c.h"            // DPI-C 导出（handle_* 的声明）
 #include "core/IDut.hpp"    // DutHooks / dut_hooks()：DPI 外壳只转投，不再摸引擎单例
 #include <cstdio>
 #include <cstring>
@@ -93,16 +93,13 @@ void init_mem() {
 
 // -----------------------------------------------------------------------------
 // DPI 外壳（C ABI，链接期按名字绑定）：RTL 的访存异常 / ebreak 入口。
-// 函数体只做**转投**：策略（打印 trap 状态、置仿真状态、退出）由 core 装在 DutHooks 里
-// （src/NPC.cpp 的 hook_fatal_trap / hook_ebreak_exit）。本文件因此不再反向依赖
-// Simlator 单例（README §1 症状 3）。
 // -----------------------------------------------------------------------------
 extern "C" {
     void handle_mem_access_error(uint32_t addr, uint32_t mapped_addr) {
         const DutHooks &h = dut_hooks();
         if (h.fatal_trap == nullptr) {
             // 装配顺序出错（钩子该在第一次 eval 之前装好）：宁可当场报错，不要静默继续
-            SIMERROR("handle_mem_access_error: core hooks not installed (addr=0x%08x, mapped=0x%08x)",
+            printf("handle_mem_access_error: core hooks not installed (addr=0x%08x, mapped=0x%08x)",
                      addr, mapped_addr);
             exit(-1);
         }
@@ -112,7 +109,7 @@ extern "C" {
     void handle_sys_brk() {
         const DutHooks &h = dut_hooks();
         if (h.ebreak_exit == nullptr) {
-            SIMERROR("handle_sys_brk: core hooks not installed");
+            printf("handle_sys_brk: core hooks not installed");
             return;
         }
         h.ebreak_exit(h.ctx);

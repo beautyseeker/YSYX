@@ -14,11 +14,13 @@ struct TraceConfig {
     bool                       given = false;   // 显式给过任何 TRACE_*/WAVE_* 参数
     std::optional<std::string> file;            // TRACE_FILE=<path>
     std::optional<uint32_t>    kinds;           // TRACE_KINDS=IMDE → kind 掩码
-    std::optional<uint64_t>    from_cycle;      // TRACE_FROM_CYCLE=<n>
-    std::optional<uint64_t>    from_inst;       // TRACE_FROM_INST=<n>
+    std::optional<uint64_t>    from_cycle;      // TRACE_FROM_CYCLE=<n>（下界，含）
+    std::optional<uint64_t>    from_inst;       // TRACE_FROM_INST=<n>（下界，含）
+    std::optional<uint64_t>    to_cycle;        // TRACE_TO_CYCLE=<n>（上界，含）
+    std::optional<uint64_t>    to_inst;         // TRACE_TO_INST=<n>（上界，含）
     std::optional<uint32_t>    pc_lo, pc_hi;    // TRACE_PC=<lo>-<hi>（十六进制）
     std::optional<uint32_t>    addr_lo, addr_hi;// TRACE_ADDR=<lo>-<hi>（只作用于 M/D 行）
-    bool                       to_stdout = false;  // TRACE_STDOUT=1：逐条刷屏
+    bool                       to_stdout = false;  // TRACE_STDOUT=1：逐条回显到 stdout（默认 0 = 只落盘）
     bool                       dump      = false;  // TRACE_DUMP=1：正常结束 dump 环
     uint64_t                   wave_slice = 0;     // WAVE_SLICE=<cycles>（0 = 单文件，现状）
     int                        wave_keep  = 4;     // WAVE_KEEP=<k>：只留最近 k 片

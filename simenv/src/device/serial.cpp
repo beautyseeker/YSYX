@@ -1,4 +1,4 @@
-#include "npc.h"
+#include "dpi_c.h"
 #include <sys/time.h>
 #include <stdio.h>
 #include "Simlator.hpp"

@@ -14,7 +14,6 @@
 ***************************************************************************************/
 
 #include "sdb.h"
-#include "npc.h"
 #include "Simlator.hpp"
 #include "core/Observer.hpp"
 
@@ -134,12 +133,6 @@ void wp_display(WP* wp) {
 }
 /* TODO: Implement the functionality of watchpoint */
 
-// -----------------------------------------------------------------------------
-// WatchPointObserver（S3）：把 execute() 里 `#if SIM_WATCHPOINT` 的扫描搬进观察者。
-// 语义与 S3 前一致：只在**退休拍**扫描，触发时 wp_scan_wp() 内部把仿真置 STOP 并打印
-// npc_state->logbuf——那是**上一条**退休指令的 ITRACE 记录（本观察者排在 ITRACE 之前，
-// 见 core/Observer.hpp 的顺序说明，改动顺序会改变输出）。
-// -----------------------------------------------------------------------------
 #if SIM_WATCHPOINT
 
 namespace {

@@ -71,15 +71,16 @@ void mtrace_mem_read(uint32_t addr, uint32_t data, uint32_t pc, uint32_t inst) {
     // `; op=…` 只在"这条读的归属指令看起来不像 load"时出现：T0 实测为 0 次，留着是为了
     // 将来 RTL 时序一变就能在 trace 里立刻看出来（而不是静默记错一条）。
     const bool odd = ((inst & 0x7fu) != 0x03u);
-    const char *sep = (row.body[0] != '\0') ? " " : "";
-    char extra[112];
+    char note[96];
     if (odd) {
-        snprintf(extra, sizeof(extra), "%s%sR M[%08x]->%08x len=%d mask=0x%x ; op=0x%02x",
-                 row.body, sep, addr, data, len, mask, inst & 0x7fu);
+        snprintf(note, sizeof(note), "R M[%08x]->%08x len=%d mask=0x%x ; op=0x%02x",
+                 addr, data, len, mask, inst & 0x7fu);
     } else {
-        snprintf(extra, sizeof(extra), "%s%sR M[%08x]->%08x len=%d mask=0x%x",
-                 row.body, sep, addr, data, len, mask);
+        snprintf(note, sizeof(note), "R M[%08x]->%08x len=%d mask=0x%x", addr, data, len, mask);
     }
+    // body（反汇编）定宽补齐 + note（§3.1）：M 行与 I 行的第 7 列从同一列开始
+    char extra[112];
+    trace_body_note(extra, sizeof(extra), row.body, note);
     char text[kTraceTextMax];
     snprintf(text, sizeof(text), "M %010" PRIu64 " %010" PRIu64 " %08x %08x %s",
              row.cycle, row.inst_nr, row.pc, row.inst, extra);
@@ -97,15 +98,15 @@ void mtrace_mem_write(uint32_t addr, uint32_t data, uint32_t wmask, uint32_t pc,
     const uint32_t mask = wmask & 0xfu;
     const int len = __builtin_popcount(mask);
     const bool odd = ((inst & 0x7fu) != 0x23u);
-    const char *sep = (row.body[0] != '\0') ? " " : "";
-    char extra[112];
+    char note[96];
     if (odd) {
-        snprintf(extra, sizeof(extra), "%s%sW M[%08x]<-%08x len=%d mask=0x%x ; op=0x%02x",
-                 row.body, sep, addr, data, len, mask, inst & 0x7fu);
+        snprintf(note, sizeof(note), "W M[%08x]<-%08x len=%d mask=0x%x ; op=0x%02x",
+                 addr, data, len, mask, inst & 0x7fu);
     } else {
-        snprintf(extra, sizeof(extra), "%s%sW M[%08x]<-%08x len=%d mask=0x%x",
-                 row.body, sep, addr, data, len, mask);
+        snprintf(note, sizeof(note), "W M[%08x]<-%08x len=%d mask=0x%x", addr, data, len, mask);
     }
+    char extra[112];
+    trace_body_note(extra, sizeof(extra), row.body, note);
     char text[kTraceTextMax];
     snprintf(text, sizeof(text), "M %010" PRIu64 " %010" PRIu64 " %08x %08x %s",
              row.cycle, row.inst_nr, row.pc, row.inst, extra);
@@ -133,10 +134,11 @@ void dbg_row(uint32_t addr, uint32_t data, int len, char dir) {
     char body[60];
     trace_format_body(body, sizeof(body), pc, inst);
     const uint32_t mask = ((1u << len) - 1u) << (addr & 3u);
+    char note[96];
+    snprintf(note, sizeof(note), "%c M[%08x]%s%08x len=%d mask=0x%x mode=DBG",
+             dir, addr, (dir == 'R') ? "->" : "<-", data, len, mask);
     char extra[112];
-    snprintf(extra, sizeof(extra), "%s%s%c M[%08x]%s%08x len=%d mask=0x%x mode=DBG",
-             body, (body[0] != '\0') ? " " : "", dir, addr, (dir == 'R') ? "->" : "<-", data,
-             len, mask);
+    trace_body_note(extra, sizeof(extra), body, note);   // body 定宽补齐 + note（§3.1）
     char text[kTraceTextMax];
     snprintf(text, sizeof(text), "M %010" PRIu64 " %010" PRIu64 " %08x %08x %s",
              stat.cycle_nr, stat.inst_nr, pc, inst, extra);

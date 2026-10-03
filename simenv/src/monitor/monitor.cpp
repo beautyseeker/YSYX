@@ -22,19 +22,19 @@ static void welcome() {
 }
 
 void print_statistic(Simlator* sim) {
-    SIMLOG("---------------------Simulation end statistics-------------------------");
+    printf("---------------------Simulation end statistics-------------------------");
     auto &stat = sim->get_statistic();
     extern uint64_t get_uptime();
     if (stat.inst_nr > 0 && stat.cycle_nr > 0) {
         uint64_t sim_time_us = get_uptime();
-        SIMLOG("%s Simulation time: %.3f ms MIPS: %.6f", 
+        printf("%s Simulation time: %.3f ms MIPS: %.6f", 
         sim->get_img_name(), sim_time_us / 1000.0, 
         float(stat.inst_nr) / sim_time_us);
-        SIMLOG("Cycles executed:%lu Instructions executed:%lu CPI: %.2f", 
+        printf("Cycles executed:%lu Instructions executed:%lu CPI: %.2f", 
             stat.cycle_nr, stat.inst_nr,
             (double)stat.cycle_nr / stat.inst_nr);
     }
-    SIMLOG("-----------------------------------------------------------------------");
+    printf("-----------------------------------------------------------------------");
 }
 
 void print_trap_state(Simlator* sim, int state) {

@@ -109,6 +109,15 @@ void RunConfig::parse(int argc, char **argv) {
         }
     }
 
+    // 过滤窗口的两端是分开给的（KEY=value 的先后顺序不该带语义），所以在所有参数收完之后一次性校验：
+    // 上界低于下界 = 一条都记不到。与其静默跑出一份空环，不如当场报错（与 TRACE_PC 的 lo>hi 同一风格）。
+    if (trace_.from_cycle && trace_.to_cycle && *trace_.from_cycle > *trace_.to_cycle) {
+        bad("TRACE_FROM_CYCLE= is above TRACE_TO_CYCLE=");
+    }
+    if (trace_.from_inst && trace_.to_inst && *trace_.from_inst > *trace_.to_inst) {
+        bad("TRACE_FROM_INST= is above TRACE_TO_INST=");
+    }
+
     // 文件名：std::filesystem::path::filename() 取代 S4 前的 strrchr('/', ...)（含"路径不带 /"的情形）
     img_name_ = std::filesystem::path(img_path_).filename().string();
 }
@@ -140,6 +149,10 @@ void RunConfig::positional(const char *arg) {
             trace_.from_cycle = to_uint64(val, "TRACE_FROM_CYCLE=");
         } else if (key == "TRACE_FROM_INST") {
             trace_.from_inst = to_uint64(val, "TRACE_FROM_INST=");
+        } else if (key == "TRACE_TO_CYCLE") {
+            trace_.to_cycle = to_uint64(val, "TRACE_TO_CYCLE=");
+        } else if (key == "TRACE_TO_INST") {
+            trace_.to_inst = to_uint64(val, "TRACE_TO_INST=");
         } else if (key == "TRACE_PC") {
             parse_range(val, trace_.pc_lo, trace_.pc_hi, "TRACE_PC=");
         } else if (key == "TRACE_ADDR") {
@@ -192,10 +205,13 @@ void RunConfig::usage() const {
            "$(BUILD_DIR)/<isa>-<platform>-<prog>.trace)\n");
     printf("\tTRACE_KINDS=<IMDEF>     record only these kinds (default: all compiled in)\n");
     printf("\tTRACE_FROM_CYCLE=<n>    drop records before cycle <n> (default 0)\n");
+    printf("\tTRACE_TO_CYCLE=<n>      drop records after cycle <n> (default: no upper bound)\n");
     printf("\tTRACE_FROM_INST=<n>     drop records before retired instruction <n> (default 0)\n");
+    printf("\tTRACE_TO_INST=<n>       drop records after retired instruction <n> (default: no upper bound)\n");
     printf("\tTRACE_PC=<lo>-<hi>      drop records with pc outside this hex range\n");
     printf("\tTRACE_ADDR=<lo>-<hi>    drop M/D records with address outside this hex range\n");
-    printf("\tTRACE_STDOUT=0|1        echo every record to stdout (default 0)\n");
+    printf("\tTRACE_STDOUT=0|1        echo records to stdout, including the legacy ITRACE line format\n");
+    printf("\t                        (default 0 = write the ring file only)\n");
     printf("\tTRACE_DUMP=0|1          dump the ring on normal exit (default 0)\n");
     printf("\tWAVE_SLICE=<cycles>     roll the VCD into <file>_catNNNN.vcd every N cycles (0 = off)\n");
     printf("\tWAVE_KEEP=<k>           keep only the last k VCD slices (default 4)\n");

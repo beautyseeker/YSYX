@@ -124,9 +124,37 @@ void derive_prog(const char *img_name, char *out, size_t cap) {
     }
 }
 
+// 日志打印格式处理
+void format_cols_line(char *dst, size_t cap) {
+    if (cap < kTraceColsText) {
+        return;
+    }
+    memset(dst, ' ', kTraceColsText);
+    auto put = [dst](size_t off, const char *s) {
+        for (size_t i = 0; s[i] != '\0' && off + i < (size_t)kTraceColsText - 1; ++i) {
+            dst[off + i] = s[i];
+        }
+    };
+    put(kColKind, "#");
+    put(kColCycle, "cycle");
+    put(kColInstNr, "inst_nr");
+    put(kColPc, "pc");
+    put(kColInst, "inst");
+    put(kColBody, "body");
+    put(kColNote, "note");
+    dst[kTraceColsText - 1] = '\n';
+}
+
+void fputs_trimmed(FILE *fp, const char *s, size_t width) {
+    size_t len = width;
+    while (len > 0 && s[len - 1] == ' ') {
+        --len;
+    }
+    fprintf(fp, "%.*s\n", (int)len, s);
+}
+
 }  // namespace
 
-// body 列（§3.1）：capstone 的制表符 → 单空格，去行尾空格（列宽可预测、无制表符）
 void trace_format_body(char *body, size_t cap, uint32_t pc, uint32_t inst) {
 #if SIM_TRACE_ANY
     trace_init_disasm();   // 幂等：M/D 的构建里没有 ITRACE 观察者来初始化 capstone（T2）
@@ -147,6 +175,34 @@ void trace_format_body(char *body, size_t cap, uint32_t pc, uint32_t inst) {
         body[0] = '\0';
     }
 #endif
+}
+
+void trace_body_note(char *dst, size_t cap, const char *body, const char *note) {
+    if (body == nullptr) body = "";
+    if (note == nullptr) note = "";
+    if (cap == 0) {
+        return;
+    }
+    if (note[0] == '\0') {
+        snprintf(dst, cap, "%s", body);
+        return;
+    }
+    if (body[0] == '\0') {
+        snprintf(dst, cap, "%s", note);
+        return;
+    }
+    size_t k = 0;
+    for (; body[k] != '\0' && k + 1 < cap; ++k) {
+        dst[k] = body[k];
+    }
+    const size_t pad = (k < (size_t)kTraceBodyWidth) ? ((size_t)kTraceBodyWidth - k) : 1;
+    for (size_t i = 0; i < pad && k + 1 < cap; ++i) {
+        dst[k++] = ' ';
+    }
+    for (size_t i = 0; note[i] != '\0' && k + 1 < cap; ++i) {
+        dst[k++] = note[i];
+    }
+    dst[k] = '\0';
 }
 
 Tracer::Tracer() {
@@ -182,6 +238,8 @@ void Tracer::configure(const TraceConfig &cfg) {
     }
     if (cfg.from_cycle) filter_.from_cycle = *cfg.from_cycle;
     if (cfg.from_inst)  filter_.from_inst  = *cfg.from_inst;
+    if (cfg.to_cycle)   filter_.to_cycle   = *cfg.to_cycle;
+    if (cfg.to_inst)    filter_.to_inst    = *cfg.to_inst;
     if (cfg.pc_lo)      filter_.pc_lo      = *cfg.pc_lo;
     if (cfg.pc_hi)      filter_.pc_hi      = *cfg.pc_hi;
     if (cfg.addr_lo)    filter_.addr_lo    = *cfg.addr_lo;
@@ -196,7 +254,9 @@ void Tracer::configure(const TraceConfig &cfg) {
     printf("[trace] kinds=%s ring=%u file=%s", kind_letters(kinds_, buf, sizeof(buf)),
            (unsigned)TRACE_RING, (cfg.file ? cfg.file->c_str() : "(default)"));
     if (filter_.from_cycle != 0) printf(" from_cycle=%" PRIu64, filter_.from_cycle);
+    if (filter_.to_cycle != UINT64_MAX) printf(" to_cycle=%" PRIu64, filter_.to_cycle);
     if (filter_.from_inst != 0)  printf(" from_inst=%" PRIu64, filter_.from_inst);
+    if (filter_.to_inst != UINT64_MAX) printf(" to_inst=%" PRIu64, filter_.to_inst);
     if (filter_.pc_lo != 0 || filter_.pc_hi != 0xffffffffu) {
         printf(" pc=%08x-%08x", filter_.pc_lo, filter_.pc_hi);
     }
@@ -206,12 +266,11 @@ void Tracer::configure(const TraceConfig &cfg) {
     printf(" stdout=%d dump=%d\n", to_stdout_ ? 1 : 0, dump_on_exit_ ? 1 : 0);
 }
 
-// 过滤（§3.4）：判在**格式化之前**。pc 用的是"这条记录归属的指令"的 pc（§3.3），
-// M/D 行再叠一层访存地址过滤（TRACE_ADDR=）。
+// 过滤条件判断
 bool Tracer::wanted(uint32_t kind, uint64_t cycle, uint64_t inst_nr, uint32_t pc) const {
     if ((kinds_ & kind) == 0) return false;
-    if (cycle < filter_.from_cycle) return false;
-    if (inst_nr < filter_.from_inst) return false;
+    if (cycle < filter_.from_cycle || cycle > filter_.to_cycle) return false;
+    if (inst_nr < filter_.from_inst || inst_nr > filter_.to_inst) return false;
     if (pc < filter_.pc_lo || pc > filter_.pc_hi) return false;
     return true;
 }
@@ -325,7 +384,7 @@ bool Tracer::open() {
     map_ = p;
 
     // header 每次 run 重写：文件里只有本次 run 的记录（环的容量固定，重跑覆盖上一次的内容）。
-    // 它也是**纯文本**（注释行 + 计数行），所以整份文件从头到尾都能 cat/grep/编辑器打开。
+    // 它也是**纯文本**（注释行 + 计数行 + 列名行），所以整份文件从头到尾都能 cat/grep/编辑器打开。
     TraceFileHeader *h = hdr();
     char isa_s[16], plat_s[16], prog_s[64], bt_s[32], args_s[64], kinds_s[8];
     snprintf(isa_s, sizeof(isa_s), "%s", str(ISA));
@@ -354,7 +413,11 @@ bool Tracer::open() {
     // ② 计数行：定宽十进制（机器可读 + 人可读），最后写 → §4.1 的顺序保证。
     set_stats(h, 0, 0);
 
-    // ③ entry 区：每个槽预置成"空行"（191 空格 + '\n'）。这样**文件里一个 NUL 都没有**
+    // ③ 列名行：与记录行的列逐字符对齐（§3.1），紧跟计数行、在首条记录之前 —— `head -3`
+    //    就能看出每一列是什么；它自身是注释（'#' 在 kind 列），不影响 `grep -c '^I '` 之类的脚本。
+    format_cols_line(h->cols, sizeof(h->cols));
+
+    // ④ entry 区：每个槽预置成"空行"（191 空格 + '\n'）。这样**文件里一个 NUL 都没有**
     //    （否则 grep 会把文件判成 binary、编辑器里未用到的尾巴会显示成一片乱码）。
     for (size_t i = 0; i < nents; ++i) {
         TraceEntry *e = entry(i);
@@ -414,10 +477,13 @@ void Tracer::record(const Record &r) {
     count_ += 1;
     set_stats(hdr(), count_, count_ % (uint64_t)TRACE_RING);
 
+    if (!to_stdout_) {
+        return;
+    }
     if (r.echo != nullptr) {
-        fputs(r.echo, stdout);  // 历史回显：调用方给的字节原样输出（含 ANSI 与换行）
-    } else if (to_stdout_) {
-        // TRACE_STDOUT=1：M/D/E/F 逐条刷屏（I 行有 echo 时只打 echo，避免同一拍双份）
+        fputs(r.echo, stdout);
+    } 
+    else {
         fputs(r.text, stdout);
         fputc('\n', stdout);
     }
@@ -466,13 +532,11 @@ void Tracer::dump(FILE *fp) {
     const uint64_t start = (count_ - n) % nents;  // 最旧的一条
 
     fprintf(fp, "---- trace (last %" PRIu64 ") ----\n", n);
+    char cols[kTraceColsText];
+    format_cols_line(cols, sizeof(cols));
+    fputs_trimmed(fp, cols, kTraceColsWidth);
     for (uint64_t i = 0; i < n; ++i) {
-        const char *s = entry((start + i) % nents)->line;
-        size_t len = kTraceLineWidth;             // 去掉定宽填充：stdout 上不留行尾空白
-        while (len > 0 && s[len - 1] == ' ') {
-            --len;
-        }
-        fprintf(fp, "%.*s\n", (int)len, s);
+        fputs_trimmed(fp, entry((start + i) % nents)->line, kTraceLineWidth);
     }
     fprintf(fp, "---- end of trace ----\n");
     fflush(fp);

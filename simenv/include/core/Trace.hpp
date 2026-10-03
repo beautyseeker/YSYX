@@ -35,19 +35,45 @@ static constexpr uint32_t kTraceLineWidth  = 191;   // 环里一行的宽度（�
 static constexpr uint32_t kTraceEntrySize  = kTraceLineWidth + 1;   // 191 + '\n' = 192（尺寸不变）
 static constexpr uint32_t kTraceHeaderText = 192;   // header 的注释行（≤190 内容 + 空格填充 + '\n'）
 static constexpr uint32_t kTraceHeaderStats = 64;   // header 的计数行（"count=... next=...\n"）
-static constexpr uint32_t kTraceHeaderSize = kTraceHeaderText + kTraceHeaderStats;  // 256
+static constexpr uint32_t kTraceColsText   = 192;   // header 的列名行（≤190 内容 + 空格填充 + '\n'）
+static constexpr uint32_t kTraceColsWidth  = kTraceColsText - 1;   // 列名行的**文本**宽度（191，不含 '\n'）
+                                                                   // —— fputs_trimmed() 要的是它，别把缓冲长度（192）传进去
+static constexpr uint32_t kTraceHeaderSize = kTraceHeaderText + kTraceHeaderStats + kTraceColsText;  // 448
+
+// -----------------------------------------------------------------------------
+// 记录行的列布局（§3.1，所有 kind 一致）：
+//   第 1..5 列定宽（kind/cycle/inst_nr/pc/inst），第 6 列 body 定宽到 kTraceBodyWidth，
+//   第 7 列 note 因此从固定列开始 —— 于是 `; rd<=val`、`R M[..]`、`skip_ref` 这些尾注
+//   在不同 kind、不同行长度的行之间都对齐（列名行与各 kind 的格式串都按这套起点写）。
+//
+//   col  0 |  1 | 2..11   |12|13..22   |23|24..31|32|33..40|41|42..67  |68…
+//        # |    | cycle   |  | inst_nr |  | pc    |  | inst  |  | body   |note…
+//   （col 0 只有 1 字符，放不下 "kind"，所以列名行在那里放 '#' —— 行本身仍是注释）
+// -----------------------------------------------------------------------------
+static constexpr uint32_t kColKind        = 0;    // 1 字符：I/M/D/E/F
+static constexpr uint32_t kColCycle       = 2;    // %010（十进制）
+static constexpr uint32_t kColInstNr      = 13;   // %010
+static constexpr uint32_t kColPc          = 24;   // %08x（小写）
+static constexpr uint32_t kColInst        = 33;   // %08x（小写）
+static constexpr uint32_t kColBody        = 42;   // 反汇编/设备描述，自由文本，右侧补空格到 kTraceBodyWidth
+static constexpr uint32_t kTraceBodyWidth = 26;   // body 列宽（42..67）
+static constexpr uint32_t kColNote        = kColBody + kTraceBodyWidth;       // 68：note 的首字符列
+// 注：I 行的 note 自带 `; ` 前缀（沿用迁移前 ITRACE 的写法），所以它的**值**在第 70 列，
+//     而 M/D/E/F 行的 note 直接在第 68 列开始 —— 与列名行里的 `note` 对齐。
 
 struct TraceEntry {
     char line[kTraceEntrySize];   // 定宽文本行：空格填充 + '\n'（文件里**不含任何 NUL 字节**）
 };
 static_assert(sizeof(TraceEntry) == kTraceEntrySize, "TraceEntry must stay 192 B");
 
-// header 同样全是文本：两行注释/计数（都对人类可读，也能正则解析）。
+// header 同样全是文本：三行（注释行 / 计数行 / 列名行；都对人类可读，也能正则解析）。
+// 列名行紧跟在计数行之后、在首条记录之前 —— 这样 `cat`/`head -3` 就能看出每一列是什么。
 struct TraceFileHeader {
     char head[kTraceHeaderText];    // "#SIMTRACE v2 ring=1024 kinds=IMDE isa=... prog=... args=..." + '\n'
     char stats[kTraceHeaderStats];  // "count=0000000000000000555 next=0000000000000000555\n"
+    char cols[kTraceColsText];      // "#    cycle      inst_nr    pc       inst     body … note" + '\n'
 };
-static_assert(sizeof(TraceFileHeader) == kTraceHeaderSize, "TraceFileHeader must stay 256 B");
+static_assert(sizeof(TraceFileHeader) == kTraceHeaderSize, "TraceFileHeader must stay 448 B");
 
 // -----------------------------------------------------------------------------
 // 反汇编（capstone，实现 src/utils/disasm.cpp）：trace 各 kind 共用。
@@ -56,10 +82,13 @@ static_assert(sizeof(TraceFileHeader) == kTraceHeaderSize, "TraceFileHeader must
 void trace_init_disasm();
 void trace_disassemble(char *str, int size, uint64_t pc, const uint8_t *code, int nbyte);
 void trace_format_body(char *body, size_t cap, uint32_t pc, uint32_t inst);
+void trace_body_note(char *dst, size_t cap, const char *body, const char *note);
 
 struct TraceFilter {
-    uint64_t from_cycle = 0;              // TRACE_FROM_CYCLE=<n>
-    uint64_t from_inst  = 0;              // TRACE_FROM_INST=<n>
+    uint64_t from_cycle = 0;              // TRACE_FROM_CYCLE=<n>（下界，含）
+    uint64_t from_inst  = 0;              // TRACE_FROM_INST=<n>（下界，含）
+    uint64_t to_cycle   = UINT64_MAX;     // TRACE_TO_CYCLE=<n>（上界，含；默认无上界）
+    uint64_t to_inst    = UINT64_MAX;     // TRACE_TO_INST=<n>（上界，含；默认无上界）
     uint32_t pc_lo      = 0;              // TRACE_PC=<lo>-<hi>
     uint32_t pc_hi      = 0xffffffffu;
     uint32_t addr_lo    = 0;              // TRACE_ADDR=<lo>-<hi>（只作用于 M/D 行）
@@ -98,12 +127,12 @@ public:
     void set_kinds(uint32_t mask) { kinds_ = mask & TRACE_ALL; }
     bool on(uint32_t kind) const { return (kinds_ & kind) != 0; }
 
-    // 过滤（§3.4）：kind 位 + cycle/inst 下界 + pc 范围（M/D 还看 addr）
+    // 过滤（§3.4）：kind 位 + cycle/inst 窗口 [from, to] + pc 范围（M/D 还看 addr）
     bool wanted(uint32_t kind, uint64_t cycle, uint64_t inst_nr, uint32_t pc) const;
     bool wanted_mem(uint32_t kind, uint64_t cycle, uint64_t inst_nr, uint32_t pc, uint32_t addr) const;
     const TraceFilter &filter() const { return filter_; }
 
-    bool to_stdout() const { return to_stdout_; }      // TRACE_STDOUT=1
+    bool to_stdout() const { return to_stdout_; }      // TRACE_STDOUT=1（默认 0：只落盘，不刷屏）
     bool dump_on_exit() const { return dump_on_exit_; }// TRACE_DUMP=1
 
     void record(const Record &r);

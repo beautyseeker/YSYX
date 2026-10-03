@@ -54,9 +54,10 @@ void dtrace_mmio_write(uint32_t addr, uint32_t data, uint32_t wmask) {
         }
     }
 
-    char extra[112];
-    snprintf(extra, sizeof(extra), "%s%sW data=0x%08x mask=0x%08x%s ; skip_ref",
-             dev_txt, (dev_txt[0] != '\0') ? " " : "", data, mask, byte_txt);
+    char note[64];
+    snprintf(note, sizeof(note), "W data=0x%08x mask=0x%08x%s ; skip_ref", data, mask, byte_txt);
+    char extra[96];
+    trace_body_note(extra, sizeof(extra), dev_txt, note);
     char text[kTraceTextMax];
     snprintf(text, sizeof(text), "D %010" PRIu64 " %010" PRIu64 " %08x %08x %s",
              stat.cycle_nr, inst_nr, pc, inst, extra);

@@ -5,7 +5,7 @@
 #include "core/Observer.hpp"
 #include "core/Trace.hpp"
 #include "Simlator.hpp"
-#include "npc.h"
+#include "dpi_c.h"
 #include "isa.h"
 
 #include <inttypes.h>
@@ -41,24 +41,20 @@ public:
 
         char body[80];
         trace_format_body(body, sizeof(body), before.pc, before.inst);
-        char extra[112];
-        {
-            const uint32_t rd = (before.inst >> 7) & 0x1f;
-            if (rd != 0 && rd < (uint32_t)NR_GPR) {
-                snprintf(extra, sizeof(extra), "%s%s; %s<=0x%08x", body,
-                         (body[0] != '\0') ? " " : "", rv32_reg_name[rd], cpu.get_gpr((int)rd));
-            } else {
-                snprintf(extra, sizeof(extra), "%s", body);
-            }
+
+        char note[40];
+        note[0] = '\0';
+        const uint32_t rd = (before.inst >> 7) & 0x1f;
+        if (rd != 0 && rd < (uint32_t)NR_GPR) {
+            snprintf(note, sizeof(note), "; %s<=0x%08x", rv32_reg_name[rd], cpu.get_gpr((int)rd));
         }
+
+        char extra[112];
+        trace_body_note(extra, sizeof(extra), body, note);
 
         char text[kTraceTextMax];
         snprintf(text, sizeof(text), "I %010" PRIu64 " %010" PRIu64 " %08x %08x %s",
                  stat.cycle_nr, stat.inst_nr, before.pc, before.inst, extra);
-
-        for (size_t k = strlen(text); k > 0 && text[k - 1] == ' '; ) {
-            text[--k] = '\0';
-        }
 
         Tracer::Record rec;
         rec.kind = TRACE_I;

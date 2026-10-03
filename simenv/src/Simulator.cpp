@@ -1,5 +1,5 @@
 #include "Simlator.hpp"
-#include "npc.h"
+#include "dpi_c.h"
 #include "monitor.h"
 #include "isa.h"
 #include <cstring>
@@ -125,7 +125,7 @@ static void hook_fatal_trap(void *ctx, paddr_t addr, paddr_t mapped_addr) {
     // 此刻会差一条指令；先刷一次活信号，E 行的 pc/inst 才是触发点的真值（T2）
     cpu->sample_now();
     print_trap_state(cpu, -1);
-    SIMERROR("%s Memory access error at address: 0x%08x, mapped address: 0x%08x\n",
+    printf("%s Memory access error at address: 0x%08x, mapped address: 0x%08x\n",
              cpu->get_img_name(), (uint32_t)addr, (uint32_t)mapped_addr);
     cpu->set_state(SimState::ABORT);
     exit(-1);
@@ -270,19 +270,13 @@ bool Simlator::reset() {
 
 void Simlator::run() {
     if (sim_state == RUNNING) {
-    #if ALWAYS_RUN
-        while (true) {
-            execute(1);
-        }
-    #else
         execute(-1);
-    #endif
     }
 }
 
 word_t Simlator::get_gpr(int idx) const {
     if (idx < 0 || idx >= NR_GPR) {
-        SIMERROR("Invalid GPR index: %d\n", idx);
+        printf("Invalid GPR index: %d\n", idx);
         return 0xdeadbeef;
     }
     dut->sample_regs(snap);     // 寄存器堆只在需要时采（边沿之后）
@@ -298,7 +292,7 @@ word_t Simlator::get_gpr(const char *name) const {
     if (strcmp(name, "pc") == 0) {
         return get_pc();
     }
-    SIMERROR("Invalid register name: %s\n", name);
+    printf("Invalid register name: %s\n", name);
     return 0xdeadbeef;
 }
 
@@ -335,7 +329,7 @@ void Simlator::mem_write(vaddr_t addr, int len, word_t data) {
 word_t isa_reg_str2val(const char* name, bool *success) {
     auto *cpu = Simlator::try_instance();
     if (cpu == nullptr) {
-        SIMERROR("Simulator instance is not initialized!");
+        printf("Simulator instance is not initialized!");
         *success = false;
         return 0xdeadbeef;
     }
@@ -350,7 +344,7 @@ word_t isa_reg_str2val(const char* name, bool *success) {
 void isa_reg_display() {
     auto *cpu = Simlator::try_instance();
     if (cpu == nullptr) {
-        SIMERROR("Simulator instance is not initialized!");
+        printf("Simulator instance is not initialized!");
         return;
     }
     printf("\n------------------------- Register Dump -------------------------\n");
@@ -367,7 +361,7 @@ extern "C" {
     const char* get_img_path() {
         auto *cpu = Simlator::try_instance();
         if (cpu == nullptr) {
-            SIMERROR("Simulator instance is not initialized!");
+            printf("Simulator instance is not initialized!");
             return nullptr;
         }
         const char *img_path = cpu->get_img_path();

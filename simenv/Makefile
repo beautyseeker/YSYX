@@ -6,9 +6,27 @@
 
 .DEFAULT_GOAL := help
 
+.PHONY: clean help
+clean:
+	rm -rf $(SIM_HOME)/build*
+
+help:
+	@echo "NPC Makefile.npc targets:"
+	@echo "  sim/run   IMAGE=<bin> [PLATFORM=npc|soc] [TRACE=0|1] [PERF=1|0] [BATCH=1|0] [MEM_LATENCY=N]"
+	@echo "  wave      IMAGE=<bin> | VCD_FILE=path   # gtkwave"
+	@echo "  board     MODULE=<name> CATEGORY=digital"
+	@echo "  clean"
+	@echo ""
+	@echo "Examples:"
+	@echo "  make -f Makefile.npc sim IMAGE=../am-kernels/tests/cpu-tests/build/dummy-riscv32e-npc.hex BATCH=1"
+	@echo "  make -f Makefile.npc wave"
+	@echo "  make -f Makefile.npc board MODULE=prioty8_3_encoder CATEGORY=digital"
+
 ARCHS = $(basename $(notdir $(shell ls $(AM_HOME)/scripts/*.mk)))
 ifeq ($(filter $(ARCHS), $(ARCH)), )
-  $(error Expected $$ARCH in {$(ARCHS)}, Got "$(ARCH)")
+  ifneq ($(MAKECMDGOALS),clean)
+    $(error Expected $$ARCH in {$(ARCHS)}, Got "$(ARCH)")
+  endif
 endif
 
 ARCH_SPLIT = $(subst -, ,$(ARCH))
@@ -67,6 +85,9 @@ VSRC_DIR    := $(NPC_HOME)/vsrc/core
 
 INC_PATH  := $(SIM_HOME)/include
 INC_PATH  += $(NVBOARD_HOME)/usr/include
+# capstone：运行期 dlopen 的是 $(NEMU_HOME)/tools/capstone/repo/libcapstone.so.5（v5.0）。
+# 与系统capstone库版本(v6.0)不一致导致的乱码
+INC_PATH  += $(NEMU_HOME)/tools/capstone/repo/include
 
 
 ifeq ($(PLATFORM),SoC)
@@ -95,9 +116,6 @@ BUILD_VARIANT := $(if $(filter 1,$(TRACE)),-trace,)$(if $(filter 0,$(PERF)),-nop
 BUILD_DIR ?= $(SIM_HOME)/build/$(PLATFORM)$(BUILD_VARIANT)
 OBJ_DIR   ?= $(BUILD_DIR)/obj
 
-# 防呆：BUILD_DIR 会被当成**目标名/目录名**用，值里一旦混进空格（比如 BUILD_VARIANT/FEATURE_VARIANT
-# 用了 "\"+换行 或 +=），make 就认不出目标 → 一路"无需做任何事" → **静默跳过重建**（跑的还是旧
-# 二进制，踩过一次）。宁可在解析期直接报错：
 sim_empty :=
 sim_space := $(sim_empty) $(sim_empty)
 ifeq ($(strip $(BUILD_DIR)),)
@@ -122,9 +140,6 @@ VSRCS_RAW := $(PKG_SV) $(shell find $(VSRC_DIR) -name '*.sv' -o -name '*.v' 2>/d
 VSRCS := $(filter-out $(addprefix %/,$(VSRCS_EXCLUDE)),$(VSRCS_RAW))
 
 # ---------- Verilator 公共选项 ----------
-# Verilog `include 必须用 Verilator 的 -I，不能只写在 -CFLAGS 里
-# 这里只做 verilation，不带 --build。C++ 编译交给生成的 V$(TOP).mk，
-# 改仿真 .cpp / 头文件不会重跑 RTL 前端。
 # 模型总语句数超过 --output-split 时，Verilator 会按文件编译（SoC 会）；
 # 小于该阈值时仍并成 __ALL.cpp（npc 核很小，属于这种）。
 VERILATOR_FLAGS = -MMD -cc -sv \
@@ -193,7 +208,7 @@ VK_DIR         := $(OBJ_DIR)/$(MODULE)
 VK_MK          := $(VK_DIR)/V$(TOP).mk
 VERILATE_STAMP := $(VK_DIR)/verilate.stamp
 # 只记录“会改变 verilator 命令行”的内容。源文件内容变了不改这份清单，
-# 因此改 .cpp 不会让 stamp 过期；改开关、增删源文件才会重新 verilation。
+# 因此改 .cpp 不会让 stamp 过期；改编译配置、增删源文件才会重新 verilation。
 $(VK_DIR)/verilate.inputs: $(SIM_HOME)/Makefile $(SIM_MAIN) $(SIM_SRCS)
 	@mkdir -p $(dir $@)
 	@printf '%s\n' \
@@ -246,22 +261,3 @@ sim run: $(SIM_BIN)
 wave show:
 	@test -f "$(VCD_FILE)" || (echo "ERROR: no wave file: $(VCD_FILE)"; exit 1)
 	$(GTKWAVE) $(VCD_FILE)
-
-# =============================================================================
-# 杂项
-# =============================================================================
-.PHONY: clean help
-clean:
-	rm -rf $(BUILD_DIR)
-
-help:
-	@echo "NPC Makefile.npc targets:"
-	@echo "  sim/run   IMAGE=<bin> [PLATFORM=npc|soc] [TRACE=0|1] [PERF=1|0] [BATCH=1|0] [MEM_LATENCY=N]"
-	@echo "  wave      IMAGE=<bin> | VCD_FILE=path   # gtkwave"
-	@echo "  board     MODULE=<name> CATEGORY=digital"
-	@echo "  clean"
-	@echo ""
-	@echo "Examples:"
-	@echo "  make -f Makefile.npc sim IMAGE=../am-kernels/tests/cpu-tests/build/dummy-riscv32e-npc.hex BATCH=1"
-	@echo "  make -f Makefile.npc wave"
-	@echo "  make -f Makefile.npc board MODULE=prioty8_3_encoder CATEGORY=digital"
