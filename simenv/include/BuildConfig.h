@@ -5,10 +5,10 @@
 
 // ---------- 1. 功能开关（默认值；Makefile 可覆盖）----------
 #ifndef SIM_WAVE
-#define SIM_WAVE 0        // dump VCD 波形（make TRACE=1）
+#define SIM_WAVE 0        // dump FST 波形（make TRACE=1）
 #endif
 #ifndef SIM_PERF
-#define SIM_PERF 1        // RTL 性能计数器报告，结束写 PERF_FILE（make PERF=0 关闭）
+#define SIM_PERF 0        // RTL 性能计数器报告，结束写 PERF_FILE（make PERF=0 关闭）
 #endif
 #ifndef SIM_ITRACE
 #define SIM_ITRACE 0      // 指令环缓冲 + 指令 trace（make ITRACE=1）

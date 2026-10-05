@@ -36,13 +36,15 @@ PLATFORM   = $(word 2,$(ARCH_SPLIT))
 IMAGE    ?=
 CYCLES   ?= 0
 
+# Make语法的傻逼三元表达式默认值写法，override强制变量生效
+# TRACE/PERF默认关，BATCH默认开
 override TRACE := $(if $(filter 1,$(TRACE)),1,0)
-override PERF  := $(if $(filter 0,$(PERF)),0,1)
+override PERF  := $(if $(filter 1,$(PERF)),1,0)
 override BATCH := $(if $(filter 0,$(BATCH)),0,1)
 
 # 仿真器功能开关（0/1）：默认值与语义见 simenv/include/BuildConfig.h
 #   make ITRACE=1 MTRACE=1 ... ；RT_CHECK=0 关掉运行期自检
-ITRACE     ?= 1
+ITRACE     ?= 0
 MTRACE     ?= 0
 DTRACE     ?= 0
 FTRACE     ?= 0
@@ -50,7 +52,7 @@ DIFFTEST   ?= 0
 WATCHPOINT ?= 0
 EXPR_TEST  ?= 0
 RT_CHECK   ?= 1
-# 未设置或传空值都按默认值处理（同上面的 TRACE/PERF/BATCH）
+# 未设置或传空值都按默认关处理（同上面的 TRACE）
 override ITRACE     := $(if $(filter 1,$(ITRACE)),1,0)
 override MTRACE     := $(if $(filter 1,$(MTRACE)),1,0)
 override DTRACE     := $(if $(filter 1,$(DTRACE)),1,0)
@@ -125,7 +127,7 @@ ifneq ($(BUILD_DIR),$(subst $(sim_space),,$(BUILD_DIR)))
 $(error BUILD_DIR 里含空格："[$(BUILD_DIR)]" —— 检查 FEATURE_VARIANT/BUILD_VARIANT 是否用了 "\"+换行 或 +=)
 endif
 IMAGE_STEM = $(basename $(IMAGE))
-VCD_FILE  ?= $(if $(IMAGE),$(IMAGE_STEM).vcd,$(BUILD_DIR)/$(TOP).vcd)
+VCD_FILE  ?= $(if $(IMAGE),$(IMAGE_STEM).fst,$(BUILD_DIR)/$(TOP).fst)
 PERF_FILE ?= $(IMAGE_STEM).perf
 
 SIM_BIN     := $(BUILD_DIR)/sim_$(MODULE)
@@ -153,8 +155,9 @@ VERILATOR_FLAGS = -MMD -cc -sv \
 	--Mdir $(OBJ_DIR)/$(MODULE) \
 	$(PLATFORM_VFLAGS)
 
-# 波形：make TRACE=1 开启 --trace（注意磁盘；默认关闭以免 VCD 撑爆）
-VERILATOR_FLAGS += $(if $(filter 1,$(TRACE)),--trace,)
+# 波形：make TRACE=1 写 FST。--trace-threads 1 让 fst 库自己的写线程做 LZ4，
+# 仿真线程只把变化交给它，不再每拍把 ASCII VCD 用 ::write 刷出去。
+VERILATOR_FLAGS += $(if $(filter 1,$(TRACE)),--trace-fst --trace-threads 1,)
 VERILATOR_FLAGS += $(if $(filter 1,$(PERF)),+define+PERF,)
 
 CXXFLAGS_COMMON := $(INCFLAGS) \

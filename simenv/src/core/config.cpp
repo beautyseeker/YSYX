@@ -84,7 +84,7 @@ bool to_bool01(const char *s, const std::string &what) {
 void RunConfig::parse(int argc, char **argv) {
     prog_ = (argc > 0) ? argv[0] : "npc";
     const char *vcd_env = getenv("VCD_FILE");
-    vcd_file_ = (vcd_env != nullptr && vcd_env[0] != '\0') ? vcd_env : "waveform.vcd";
+    vcd_file_ = (vcd_env != nullptr && vcd_env[0] != '\0') ? vcd_env : "waveform.fst";
 
     static const struct option table[] = {
         {"batch", no_argument,       nullptr, 'b'},
@@ -111,10 +111,10 @@ void RunConfig::parse(int argc, char **argv) {
 
     // 过滤窗口的两端是分开给的（KEY=value 的先后顺序不该带语义），所以在所有参数收完之后一次性校验：
     // 上界低于下界 = 一条都记不到。与其静默跑出一份空环，不如当场报错（与 TRACE_PC 的 lo>hi 同一风格）。
-    if (trace_.from_cycle && trace_.to_cycle && *trace_.from_cycle > *trace_.to_cycle) {
+    if (trace_cfg.from_cycle && trace_cfg.to_cycle && *trace_cfg.from_cycle > *trace_cfg.to_cycle) {
         bad("TRACE_FROM_CYCLE= is above TRACE_TO_CYCLE=");
     }
-    if (trace_.from_inst && trace_.to_inst && *trace_.from_inst > *trace_.to_inst) {
+    if (trace_cfg.from_inst && trace_cfg.to_inst && *trace_cfg.from_inst > *trace_cfg.to_inst) {
         bad("TRACE_FROM_INST= is above TRACE_TO_INST=");
     }
 
@@ -137,44 +137,43 @@ void RunConfig::positional(const char *arg) {
         } else if (key == "VCD") {
             vcd_file_ = val;
         } else if (key == "TRACE_FILE") {
-            trace_.file = val;
+            trace_cfg.file = val;
         } else if (key == "TRACE_KINDS") {
             char err[128];
             uint32_t mask = trace_kinds_parse(val, err, sizeof(err));
             if (mask == 0) {
                 bad(err);   // 字母表非法 / 空集合
             }
-            trace_.kinds = mask;
+            trace_cfg.kinds = mask;
         } else if (key == "TRACE_FROM_CYCLE") {
-            trace_.from_cycle = to_uint64(val, "TRACE_FROM_CYCLE=");
+            trace_cfg.from_cycle = to_uint64(val, "TRACE_FROM_CYCLE=");
         } else if (key == "TRACE_FROM_INST") {
-            trace_.from_inst = to_uint64(val, "TRACE_FROM_INST=");
+            trace_cfg.from_inst = to_uint64(val, "TRACE_FROM_INST=");
         } else if (key == "TRACE_TO_CYCLE") {
-            trace_.to_cycle = to_uint64(val, "TRACE_TO_CYCLE=");
+            trace_cfg.to_cycle = to_uint64(val, "TRACE_TO_CYCLE=");
         } else if (key == "TRACE_TO_INST") {
-            trace_.to_inst = to_uint64(val, "TRACE_TO_INST=");
+            trace_cfg.to_inst = to_uint64(val, "TRACE_TO_INST=");
         } else if (key == "TRACE_PC") {
-            parse_range(val, trace_.pc_lo, trace_.pc_hi, "TRACE_PC=");
+            parse_range(val, trace_cfg.pc_lo, trace_cfg.pc_hi, "TRACE_PC=");
         } else if (key == "TRACE_ADDR") {
-            parse_range(val, trace_.addr_lo, trace_.addr_hi, "TRACE_ADDR=");
+            parse_range(val, trace_cfg.addr_lo, trace_cfg.addr_hi, "TRACE_ADDR=");
         } else if (key == "TRACE_STDOUT") {
-            trace_.to_stdout = to_bool01(val, "TRACE_STDOUT=");
+            trace_cfg.to_stdout = to_bool01(val, "TRACE_STDOUT=");
         } else if (key == "TRACE_DUMP") {
-            trace_.dump = to_bool01(val, "TRACE_DUMP=");
+            trace_cfg.dump = to_bool01(val, "TRACE_DUMP=");
         } else if (key == "WAVE_SLICE") {
-            trace_.wave_slice = to_uint64(val, "WAVE_SLICE=");
+            trace_cfg.wave_slice = to_uint64(val, "WAVE_SLICE=");
         } else if (key == "WAVE_KEEP") {
-            trace_.wave_keep = to_int(val, "WAVE_KEEP=");
-            if (trace_.wave_keep <= 0) {
+            trace_cfg.wave_keep = to_int(val, "WAVE_KEEP=");
+            if (trace_cfg.wave_keep <= 0) {
                 bad("WAVE_KEEP= must be >= 1");
             }
         } else {
             bad("unknown simulator parameter '" + std::string(arg) + "'");
         }
-        // 上面每个 TRACE_*/WAVE_* 分支都把动作收在这里：只给过其中任意一项，
-        // Tracer::configure() 就会回显一行摘要（§3.5：默认跑法零新增 stdout 行）
+
         if (key.compare(0, 6, "TRACE_") == 0 || key.compare(0, 5, "WAVE_") == 0) {
-            trace_.given = true;
+            trace_cfg.given = true;
         }
         return;
     }
@@ -200,7 +199,7 @@ void RunConfig::usage() const {
     printf("\tSTALL=<cycles>          watchdog: abort after <cycles> cycles without a committed\n");
     printf("\t                        instruction (0 = off, default %lu)\n", (unsigned long)kDefaultStallCycles);
     printf("\tCYCLES=<cycles>         watchdog: abort after <cycles> cycles in total (0 = off)\n");
-    printf("\tVCD=<file>              dump waveform to <file> (only with make TRACE=1)\n");
+    printf("\tVCD=<file>              dump FST waveform to <file> (only with make TRACE=1)\n");
     printf("\tTRACE_FILE=<path>       unified trace ring file (default: "
            "$(BUILD_DIR)/<isa>-<platform>-<prog>.trace)\n");
     printf("\tTRACE_KINDS=<IMDEF>     record only these kinds (default: all compiled in)\n");
@@ -213,8 +212,8 @@ void RunConfig::usage() const {
     printf("\tTRACE_STDOUT=0|1        echo records to stdout, including the legacy ITRACE line format\n");
     printf("\t                        (default 0 = write the ring file only)\n");
     printf("\tTRACE_DUMP=0|1          dump the ring on normal exit (default 0)\n");
-    printf("\tWAVE_SLICE=<cycles>     roll the VCD into <file>_catNNNN.vcd every N cycles (0 = off)\n");
-    printf("\tWAVE_KEEP=<k>           keep only the last k VCD slices (default 4)\n");
+    printf("\tWAVE_SLICE=<cycles>     roll the FST into <file>_catNNNN.fst every N cycles (0 = off)\n");
+    printf("\tWAVE_KEEP=<k>           keep only the last k FST slices (default 4)\n");
     printf("\t+xxx=yyy                passed through to the RTL ($value$plusargs)\n");
     printf("\n");
 }

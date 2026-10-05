@@ -8,7 +8,7 @@
 #include "monitor.h"    // mtrace_mem_read/write（M 行，T2）
 #include "verilated.h"
 #if SIM_WAVE
-#include "verilated_vcd_c.h"
+#include "verilated_fst_c.h"
 #endif
 #include <cstdio>
 #include <cstring>
@@ -17,8 +17,6 @@
 extern uint8_t* guest_to_host(paddr_t paddr);
 extern bool in_pmem(paddr_t addr);
 
-// DPI 外壳（文件末尾）要读"DPI 那一刻的活信号"（M 行的 pc/inst，见 Trace_design §3.3），
-// 它拿不到 DutNpc 的成员：留一个文件内指针，构造时填上（一个进程只有一个顶层实例）。
 static DutTop *g_top = nullptr;
 
 namespace {
@@ -99,10 +97,8 @@ public:
         slice_cycles_ = slice_cycles;
         keep_ = (keep > 0) ? keep : 1;
         Verilated::traceEverOn(true);
-        tfp_ = new VerilatedVcdC;
-        top_->trace(tfp_, 99);
         if (slice_cycles_ == 0) {
-            tfp_->open(path);   // 现状：单文件，名字就是 VCD= 给的那个
+            open_wave(path);   // 单文件，名字就是 VCD= 给的那个
             return;
         }
 
@@ -112,8 +108,8 @@ public:
             *dot = '\0';
         }
         char first[576];
-        snprintf(first, sizeof(first), "%s_cat%04d.vcd", vcd_stem_, 0);
-        tfp_->open(first);
+        snprintf(first, sizeof(first), "%s_cat%04d.fst", vcd_stem_, 0);
+        open_wave(first);
         slice_idx_ = 0;
 #else
         (void)path;          // SIM_WAVE=0：空实现
@@ -143,8 +139,8 @@ private:
 #endif
     }
 
-    // 每拍调一次（§5）：片满就 openNext(true) 换新片，并删掉超出 WAVE_KEEP 的最旧片。
-    // 新片自带 constDump + fullDump（完整初值），所以每片都能单独用 GTKWave 打开。
+    // 每拍调一次：片满才换文件。FST 没有 openNext，关掉后新建一个 trace 对象再 open。
+    // open() 会置 fullDump，下一拍 dump 把全部初值写入新片，GTKWave 可以单独打开。
     void wave_slice_step() {
 #if SIM_WAVE
         if (tfp_ == nullptr || slice_cycles_ == 0) {
@@ -154,19 +150,36 @@ private:
             return;
         }
         slice_cycle_ = 0;
-        tfp_->openNext(true);
         ++slice_idx_;
+        char next[576];
+        snprintf(next, sizeof(next), "%s_cat%04d.fst", vcd_stem_, slice_idx_);
+        open_wave(next);
         if (slice_idx_ >= keep_) {          // 只保留最近 keep_ 片
             char old[576];
-            snprintf(old, sizeof(old), "%s_cat%04d.vcd", vcd_stem_, slice_idx_ - keep_);
+            snprintf(old, sizeof(old), "%s_cat%04d.fst", vcd_stem_, slice_idx_ - keep_);
             std::remove(old);
         }
 #endif
     }
 
+    // trace() 必须在 open() 之前：open() 里的 traceInit 要用这一次注册的回调建符号表。
+    void open_wave(const char *path) {
+#if SIM_WAVE
+        if (tfp_ != nullptr) {
+            tfp_->close();
+            delete tfp_;
+        }
+        tfp_ = new VerilatedFstC;
+        top_->trace(tfp_, 99);
+        tfp_->open(path);
+#else
+        (void)path;
+#endif
+    }
+
     DutTop *top_ = nullptr;  // 故意不释放（与 S2 前一致：进程退出即回收）
 #if SIM_WAVE
-    VerilatedVcdC *tfp_ = nullptr;
+    VerilatedFstC *tfp_ = nullptr;
     uint64_t vcd_time_ = 0;
     uint64_t slice_cycles_ = 0;   // WAVE_SLICE=（0 = 不分片）
     uint64_t slice_cycle_ = 0;    // 本片已经录了多少拍
@@ -182,12 +195,6 @@ std::unique_ptr<IDut> dut_create(int argc, char **argv) {
     return std::unique_ptr<IDut>(new DutNpc(argc, argv));
 }
 
-// -----------------------------------------------------------------------------
-// DPI 外壳（Verilator DPI-C 是 C ABI，符号名必须在链接期存在，不能运行时注册）：
-// RTL 的 RAM 读写直达 core 的 pmem —— 普通函数调用，不经引擎、不需要钩子表
-// （IDut.hpp 的偏差 4）。这里同时是 **MTRACE 的装配点**（§2.2/§8 第 3 行）：
-// 记一条 M 行所需的 pc/inst 取自"DPI 那一刻的活信号"（不是宿主快照），见 §3.3。
-// -----------------------------------------------------------------------------
 extern "C" {
     int npc_pmem_read(int raddr) {
         uint32_t addr = (uint32_t)raddr & ~3u;

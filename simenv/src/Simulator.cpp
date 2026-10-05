@@ -75,7 +75,7 @@ void Simlator::close_wave() {
     if (wave_opened) {
         dut->wave_off();
         wave_opened = false;
-        const TraceConfig &tc = config.trace_cfg();
+        const TraceConfig &tc = config.m_trace_cfg();
         if (tc.wave_slice > 0) {
             // 分片模式（T4）：给出命名模式与保留片数 —— 具体路径带 _catNNNN，逐个列没意义
             std::string stem = config.vcd_file();
@@ -83,7 +83,7 @@ void Simlator::close_wave() {
             if (dot != std::string::npos && dot > 0) {
                 stem.erase(dot);
             }
-            printf("waveform slices saved to %s_catNNNN.vcd (every %lu cycles, last %d kept)\n",
+            printf("waveform slices saved to %s_catNNNN.fst (every %lu cycles, last %d kept)\n",
                    stem.c_str(), (unsigned long)tc.wave_slice, tc.wave_keep);
         } else {
             printf("waveform saved to %s\n", config.vcd_file().c_str());
@@ -165,11 +165,11 @@ void Simlator::clock_tick(uint64_t n) {
 void Simlator::init(int argc, char **argv) {
     config.parse(argc, argv);
     tracer.set_prog(config.img_name().c_str());
-    tracer.configure(config.trace_cfg());
+    tracer.configure(config.m_trace_cfg());
 #if SIM_WAVE
     // 波形分片的参数也来自命令行（WAVE_SLICE=/WAVE_KEEP=）；Verilator 的 VCD API 在适配器里
-    dut->wave_on(config.vcd_file().c_str(), config.trace_cfg().wave_slice,
-                 config.trace_cfg().wave_keep);
+    dut->wave_on(config.vcd_file().c_str(), config.m_trace_cfg().wave_slice,
+                 config.m_trace_cfg().wave_keep);
     wave_opened = true;
 #endif
     // 装配每拍观察者（S3）：运行期配置刚解析完，看门狗阈值可取；工厂按编译期开关决定

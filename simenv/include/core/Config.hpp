@@ -9,66 +9,69 @@
 
 // 看门狗默认阈值：连续多少个周期没有指令退休，就认为程序跑飞或核/总线卡死。
 constexpr uint64_t kDefaultStallCycles = 200000;
+using std::string;
+using std::optional;
 
 struct TraceConfig {
     bool                       given = false;   // 显式给过任何 TRACE_*/WAVE_* 参数
-    std::optional<std::string> file;            // TRACE_FILE=<path>
-    std::optional<uint32_t>    kinds;           // TRACE_KINDS=IMDE → kind 掩码
-    std::optional<uint64_t>    from_cycle;      // TRACE_FROM_CYCLE=<n>（下界，含）
-    std::optional<uint64_t>    from_inst;       // TRACE_FROM_INST=<n>（下界，含）
-    std::optional<uint64_t>    to_cycle;        // TRACE_TO_CYCLE=<n>（上界，含）
-    std::optional<uint64_t>    to_inst;         // TRACE_TO_INST=<n>（上界，含）
-    std::optional<uint32_t>    pc_lo, pc_hi;    // TRACE_PC=<lo>-<hi>（十六进制）
-    std::optional<uint32_t>    addr_lo, addr_hi;// TRACE_ADDR=<lo>-<hi>（只作用于 M/D 行）
+    optional<string> file;            // TRACE_FILE=<path>
+    optional<uint32_t>    kinds;           // TRACE_KINDS=IMDE → kind 掩码
+    optional<uint64_t>    from_cycle;      // TRACE_FROM_CYCLE=<n>（下界，含）
+    optional<uint64_t>    from_inst;       // TRACE_FROM_INST=<n>（下界，含）
+    optional<uint64_t>    to_cycle;        // TRACE_TO_CYCLE=<n>（上界，含）
+    optional<uint64_t>    to_inst;         // TRACE_TO_INST=<n>（上界，含）
+    optional<uint32_t>    pc_lo, pc_hi;    // TRACE_PC=<lo>-<hi>（十六进制）
+    optional<uint32_t>    addr_lo, addr_hi;// TRACE_ADDR=<lo>-<hi>（只作用于 M/D 行）
     bool                       to_stdout = false;  // TRACE_STDOUT=1：逐条回显到 stdout（默认 0 = 只落盘）
     bool                       dump      = false;  // TRACE_DUMP=1：正常结束 dump 环
-    uint64_t                   wave_slice = 0;     // WAVE_SLICE=<cycles>（0 = 单文件，现状）
+    uint64_t                   wave_slice = 20000;     // WAVE_SLICE=<cycles>（单个波形切片文件周期数，0 = 单文件）
     int                        wave_keep  = 4;     // WAVE_KEEP=<k>：只留最近 k 片
 };
 
 class RunConfig {
+
+private:
+    void positional(const char *arg);                     // 非选项参数分类：镜像 / KEY=value / +plusarg
+    [[noreturn]] void bad(const string &msg) const;  // 报错：stderr 消息 + usage + exit(1)
+    void usage() const;
+
+    string prog_;   // argv[0]，usage 用
+    string img_path_;
+    string img_name_;
+    string vcd_file_;
+    int cycle_max_ = 0;
+    uint64_t stall_max_ = kDefaultStallCycles;
+    bool batch_ = false;
+    TraceConfig trace_cfg;
+    optional<string> log_file_;
+    optional<string> diff_so_;
+    optional<string> elf_file_;
+    int difftest_port_ = 1234;
+
 public:
     void parse(int argc, char **argv);
 
     // --- 镜像 ---
-    const std::string &img_path() const { return img_path_; }   // 相对/绝对都收（S4 前只收 /home*）
-    const std::string &img_name() const { return img_name_; }   // 文件名（std::filesystem::path::filename）
+    const string &img_path() const { return img_path_; }   // 相对/绝对都收（S4 前只收 /home*）
+    const string &img_name() const { return img_name_; }   // 文件名（std::filesystem::path::filename）
 
     // --- 引擎开关 ---
     int cycle_max() const { return cycle_max_; }               // CYCLES=n
     uint64_t stall_max() const { return stall_max_; }          // STALL=n
-    const std::string &vcd_file() const { return vcd_file_; }  // VCD=path，缺省取环境变量 VCD_FILE
+    const string &vcd_file() const { return vcd_file_; }  // VCD=path，缺省取环境变量 VCD_FILE
 
     // --- Trace / WaveTrace 运行期参数（T3；语义见 TraceConfig 的注释）---
-    const TraceConfig &trace_cfg() const { return trace_; }
+    const TraceConfig &m_trace_cfg() const { return trace_cfg; }
 
     // --- 监视器选项（未给出 = nullopt）---
     bool batch() const { return batch_; }
-    const std::optional<std::string> &log_file() const { return log_file_; }
-    const std::optional<std::string> &diff_so() const { return diff_so_; }
-    const std::optional<std::string> &elf_file() const { return elf_file_; }
+    const optional<string> &log_file() const { return log_file_; }
+    const optional<string> &diff_so() const { return diff_so_; }
+    const optional<string> &elf_file() const { return elf_file_; }
     int difftest_port() const { return difftest_port_; }
 
     // 供 printf 的 %s 用：nullopt → nullptr（glibc 印成 "(null)"，与 S4 前一致）
-    static const char *c_str_or_null(const std::optional<std::string> &s) {
+    static const char *c_str_or_null(const optional<string> &s) {
         return s.has_value() ? s->c_str() : nullptr;
     }
-
-private:
-    void positional(const char *arg);                     // 非选项参数分类：镜像 / KEY=value / +plusarg
-    [[noreturn]] void bad(const std::string &msg) const;  // 报错：stderr 消息 + usage + exit(1)
-    void usage() const;
-
-    std::string prog_;   // argv[0]，usage 用
-    std::string img_path_;
-    std::string img_name_;
-    std::string vcd_file_;
-    int cycle_max_ = 0;
-    uint64_t stall_max_ = kDefaultStallCycles;
-    bool batch_ = false;
-    TraceConfig trace_;
-    std::optional<std::string> log_file_;
-    std::optional<std::string> diff_so_;
-    std::optional<std::string> elf_file_;
-    int difftest_port_ = 1234;
 };
