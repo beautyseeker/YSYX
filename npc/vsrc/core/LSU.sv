@@ -1,4 +1,9 @@
 import defs_pkg::*;
+`ifdef PERF
+`ifdef VERILATOR
+import perf_pkg::*;   // 双锁：PERF=统计开关；VERILATOR=只准在仿真里存在
+`endif
+`endif
 import "DPI-C" function void handle_mem_access_error(input int unsigned addr, input int unsigned mapped_addr);
 
 module LSU #(parameter XLEN = 32)
@@ -15,6 +20,14 @@ module LSU #(parameter XLEN = 32)
 
     output logic [XLEN-1:0]      load_data,
     output logic                 lsu_ready,
+`ifdef PERF
+`ifdef VERILATOR
+    // 本模块自己的计数器块（只暴露数值，不含任何格式/名字）；索引见 perf_pkg.sv
+    output logic [63:0]          perf_blk [LSU_NR_CNT],
+    // 延迟直方图（P2.2）：独立小数组，桶号是模块本地 0..HIST_NR_BUCKET-1
+    output logic [63:0]          perf_hist [HIST_NR_BUCKET],
+`endif
+`endif
 
     AXI4.Master                  bus
 );
@@ -181,71 +194,48 @@ module LSU #(parameter XLEN = 32)
 
 `ifdef PERF
 `ifdef VERILATOR
-    // 仿真专用性能计数器：Makefile PERF=1 且由 Verilator 编译时才包含。
-    // 访存指令停在 IFU 的 HOLD 期间 mem_*_en 一直为高，直到 R/B 握手那拍，
-    // 所以 mem_*_en 为高的拍数就是每次访存从发请求到完成的延迟（含两端）。
-    logic [63:0] lsu_load_cnt;          // R 握手：取到数据
-    logic [63:0] lsu_load_cycle_cnt;    // mem_read_en 为高的拍数
-    logic [63:0] lsu_ar_stall_cnt;      // RD_IDLE && !ARready：读地址发不出去
-    logic [63:0] lsu_r_stall_cnt;       // RD_WAIT_RESP && !Rvalid：等读数据
-    logic [63:0] lsu_store_cnt;         // B 握手：写完成
-    logic [63:0] lsu_store_cycle_cnt;   // mem_write_en 为高的拍数
-    logic [63:0] lsu_aw_w_cycle_cnt;    // WR_IDLE 阶段（含 AW/W 握手拍）
-    logic [63:0] lsu_b_stall_cnt;       // WR_WAIT_RESP && !Bvalid：等写响应
-    logic [63:0] lsu_load_region_cnt    [PERF_NR_REGION];
-    logic [63:0] lsu_load_region_cycle  [PERF_NR_REGION];
-    logic [63:0] lsu_store_region_cnt   [PERF_NR_REGION];
-    logic [63:0] lsu_store_region_cycle [PERF_NR_REGION];
 
     perf_region_e lsu_region;
     assign lsu_region = perf_region(addr);
 
+    perf_ctr u_load_cnt (.clk, .rst_n, .inc(rd_cur == RD_WAIT_RESP && bus.Rvalid), .val(perf_blk[LSU_LOAD_CNT]));
+    perf_ctr u_load_cyc (.clk, .rst_n, .inc(mem_read_en),                          .val(perf_blk[LSU_LOAD_CYC]));
+    perf_ctr u_ar_stall (.clk, .rst_n, .inc(mem_read_en && rd_cur == RD_IDLE && !bus.ARready),
+                         .val(perf_blk[LSU_AR_STALL]));
+    perf_ctr u_r_stall  (.clk, .rst_n, .inc(rd_cur == RD_WAIT_RESP && !bus.Rvalid), .val(perf_blk[LSU_R_STALL]));
+    perf_ctr u_store_cnt(.clk, .rst_n, .inc(wr_cur == WR_WAIT_RESP && bus.Bvalid), .val(perf_blk[LSU_STORE_CNT]));
+    perf_ctr u_store_cyc(.clk, .rst_n, .inc(mem_write_en),                         .val(perf_blk[LSU_STORE_CYC]));
+    perf_ctr u_aw_w_cyc (.clk, .rst_n, .inc(mem_write_en && wr_cur == WR_IDLE),    .val(perf_blk[LSU_AW_W_CYC]));
+    perf_ctr u_b_stall  (.clk, .rst_n, .inc(wr_cur == WR_WAIT_RESP && !bus.Bvalid), .val(perf_blk[LSU_B_STALL]));
+
+    for (genvar i = 0; i < PERF_NR_REGION; i++) begin : g_rgn
+        perf_ctr u_ld_cnt (.clk, .rst_n, .inc(rd_cur == RD_WAIT_RESP && bus.Rvalid && lsu_region == i),
+                           .val(perf_blk[LSU_LD_RGN_CNT + i]));
+        perf_ctr u_ld_cyc (.clk, .rst_n, .inc(mem_read_en && lsu_region == i),
+                           .val(perf_blk[LSU_LD_RGN_CYC + i]));
+        perf_ctr u_st_cnt (.clk, .rst_n, .inc(wr_cur == WR_WAIT_RESP && bus.Bvalid && lsu_region == i),
+                           .val(perf_blk[LSU_ST_RGN_CNT + i]));
+        perf_ctr u_st_cyc (.clk, .rst_n, .inc(mem_write_en && lsu_region == i),
+                           .val(perf_blk[LSU_ST_RGN_CYC + i]));
+    end
+
+    // load 延迟直方图（P2.2）：AR 握手起算、R 回来那拍取值（桶语义见 perf_pkg.sv 的 HIST 段）。
+    // 与 LSU_LOAD_CNT 同拍完成 → Σ桶 == LSU_LOAD_CNT（校验 14）。
+    logic [3:0] load_lat;
+    logic [2:0] load_lat_bucket;
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            lsu_load_cnt        <= '0;
-            lsu_load_cycle_cnt  <= '0;
-            lsu_ar_stall_cnt    <= '0;
-            lsu_r_stall_cnt     <= '0;
-            lsu_store_cnt       <= '0;
-            lsu_store_cycle_cnt <= '0;
-            lsu_aw_w_cycle_cnt  <= '0;
-            lsu_b_stall_cnt     <= '0;
-            for (int i = 0; i < PERF_NR_REGION; i++) begin
-                lsu_load_region_cnt[i]    <= '0;
-                lsu_load_region_cycle[i]  <= '0;
-                lsu_store_region_cnt[i]   <= '0;
-                lsu_store_region_cycle[i] <= '0;
-            end
-        end else begin
-            if (mem_read_en) begin
-                lsu_load_cycle_cnt <= lsu_load_cycle_cnt + 1;
-                lsu_load_region_cycle[lsu_region] <= lsu_load_region_cycle[lsu_region] + 1;
-                if (rd_cur == RD_IDLE && !bus.ARready)
-                    lsu_ar_stall_cnt <= lsu_ar_stall_cnt + 1;
-            end
-            if (rd_cur == RD_WAIT_RESP) begin
-                if (bus.Rvalid) begin
-                    lsu_load_cnt <= lsu_load_cnt + 1;
-                    lsu_load_region_cnt[lsu_region] <= lsu_load_region_cnt[lsu_region] + 1;
-                end else
-                    lsu_r_stall_cnt <= lsu_r_stall_cnt + 1;
-            end
-            if (mem_write_en) begin
-                lsu_store_cycle_cnt <= lsu_store_cycle_cnt + 1;
-                lsu_store_region_cycle[lsu_region] <= lsu_store_region_cycle[lsu_region] + 1;
-                if (wr_cur == WR_IDLE)
-                    lsu_aw_w_cycle_cnt <= lsu_aw_w_cycle_cnt + 1;
-            end
-            if (wr_cur == WR_WAIT_RESP) begin
-                if (bus.Bvalid) begin
-                    lsu_store_cnt <= lsu_store_cnt + 1;
-                    lsu_store_region_cnt[lsu_region] <= lsu_store_region_cnt[lsu_region] + 1;
-                end else
-                    lsu_b_stall_cnt <= lsu_b_stall_cnt + 1;
-            end
-        end
+        if (!rst_n)                                              load_lat <= 4'd0;
+        else if (rd_cur == RD_IDLE && mem_read_en && bus.ARready) load_lat <= 4'd1;
+        else if (rd_cur == RD_WAIT_RESP && !bus.Rvalid)           load_lat <= load_lat + 4'd1;
+    end
+    assign load_lat_bucket = (load_lat >= 4'd8) ? 3'd7 : (load_lat[2:0] - 3'd1);
+
+    for (genvar i = 0; i < HIST_NR_BUCKET; i++) begin : g_lat
+        perf_ctr u_lat (.clk, .rst_n,
+                        .inc(rd_cur == RD_WAIT_RESP && bus.Rvalid && bus.Rready &&
+                             load_lat_bucket == 3'(i)),
+                        .val(perf_hist[i]));
     end
 `endif
 `endif
-
 endmodule

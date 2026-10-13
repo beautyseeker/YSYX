@@ -38,3 +38,4 @@ std::unique_ptr<CommitObserver> make_watchdog_observer(Simlator &cpu);    // src
 std::unique_ptr<CommitObserver> make_difftest_observer(Simlator &cpu);    // src/cpu/dut.cpp（#if SIM_DIFFTEST）
 std::unique_ptr<CommitObserver> make_watchpoint_observer(Simlator &cpu);  // src/monitor/sdb/watchpoint.cpp（#if SIM_WATCHPOINT）
 std::unique_ptr<CommitObserver> make_itrace_observer(Simlator &cpu);      // src/monitor/itrace.cpp（#if SIM_ITRACE）
+std::unique_ptr<CommitObserver> make_perf_observer(Simlator &cpu);        // src/monitor/perf.cpp（#if SIM_PERF）

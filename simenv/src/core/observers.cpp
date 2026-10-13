@@ -18,4 +18,7 @@ void Simlator::attach_observers() {
     if (auto obs = make_itrace_observer(*this)) {
         observers.push_back(std::move(obs));
     }
+    if (auto obs = make_perf_observer(*this)) {
+        observers.push_back(std::move(obs));
+    }
 }

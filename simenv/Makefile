@@ -1,7 +1,8 @@
 # =============================================================================
 # 仿真平台构建脚本
-#   npc - 核 + 简易 Xbar/RAM/UART，快速验证核正确性与核内性能（默认）
-#   soc - 核接入 ysyxSoC总线桥，含 MROM/UART/FLASH/PSRAM/SDRAM 等真实外设时序
+#   npc - cpu核 + 简易 Xbar/RAM/UART，快速验证cpu核实现正确性，以及理想访存情况下的核内性能
+#   soc - cpu核 + ysyxSoC总线桥 + MROM/UART/FLASH/PSRAM/SDRAM等外设仿真模型
+#   可验证CPU核心在SoC总线协议与外设环境下交互的正确性与性能
 # =============================================================================
 
 .DEFAULT_GOAL := help
@@ -136,9 +137,11 @@ VERILATOR   ?= verilator
 GTKWAVE     ?= gtkwave
 
 # ---------- 公共 RTL ----------
-# soc 平台排除 NPC 仿真壳及其本地外设（SoC 已提供存储器/UART）
-PKG_SV := $(wildcard $(SIM_HOME)/include/defs_pkg.sv)
-VSRCS_RAW := $(PKG_SV) $(shell find $(VSRC_DIR) -name '*.sv' -o -name '*.v' 2>/dev/null | sort)
+# *pkg.sv 必须排在所有模块文件之前：Verilator 按**命令行顺序**解析文件，
+# import 出现在 package 声明之前会报 "Reference to 'x' before declaration"。
+PKG_SV := $(wildcard $(SIM_HOME)/include/*.sv)
+VSRCS_FOUND := $(shell find $(VSRC_DIR) -name '*.sv' -o -name '*.v' 2>/dev/null | sort)
+VSRCS_RAW := $(PKG_SV) $(VSRCS_FOUND)
 VSRCS := $(filter-out $(addprefix %/,$(VSRCS_EXCLUDE)),$(VSRCS_RAW))
 
 # ---------- Verilator 公共选项 ----------

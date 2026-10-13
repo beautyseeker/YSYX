@@ -92,6 +92,27 @@ public:
     // ---- 生命周期 ----
     void final() override { top_->final(); }
 
+    // ---- 性能计数器（P0；见 docs/Perf_design.md §5.1）----
+    // 层次化路径只允许出现在本文件；perf_flat 是 RTL 的"扁平数值 ABI"（含 2 字自描述头）
+    size_t perf_count() const override {
+#if SIM_PERF
+        return DUT_CPU_SIG(top_->rootp, perf_flat).size();
+#else
+        return 0;   // PERF=0 的构建里 RTL 没有 perf_flat：报告安静降级
+#endif
+    }
+
+    void read_perf(uint64_t *out) const override {
+#if SIM_PERF
+        auto &a = DUT_CPU_SIG(top_->rootp, perf_flat);
+        for (size_t i = 0; i < a.size(); ++i) {
+            out[i] = static_cast<uint64_t>(a[i]);
+        }
+#else
+        (void)out;
+#endif
+    }
+
     void wave_on(const char *path, uint64_t slice_cycles, int keep) override {
 #if SIM_WAVE
         slice_cycles_ = slice_cycles;

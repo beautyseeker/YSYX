@@ -190,7 +190,7 @@ void difftest_step(vaddr_t pc, vaddr_t next_pc) {
 
 // -----------------------------------------------------------------------------
 // DiffTestObserver（S3）：把 execute() 里 `#if SIM_DIFFTEST` 的提交后处理搬进观察者。
-// 与 S3 前逐步一致：先 update_DUT_state()（沿后刷新 dut_data，regcpy/attach 用），再
+// 与 S3 前逐步一致：先 update_dut_state()（沿后刷新 dut_data，regcpy/attach 用），再
 // difftest_step(提交 pc, 沿后 pc)。只在退休拍比较，序号/时序与 S3 前完全相同。
 // -----------------------------------------------------------------------------
 namespace {
@@ -199,7 +199,7 @@ class DiffTestObserver : public CommitObserver {
 public:
   explicit DiffTestObserver(Simlator &sim) : sim(sim) {}
   void on_commit(const CoreSnapshot &before) override {
-    sim.update_DUT_state();
+    sim.update_dut_state();
     difftest_step(before.pc, before.next_pc);
   }
 private:

@@ -1,4 +1,9 @@
 import defs_pkg::*;
+`ifdef PERF
+`ifdef VERILATOR
+import perf_pkg::*;   // 双锁：PERF=统计开关；VERILATOR=只准在仿真里存在
+`endif
+`endif
 
 module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_0000)
 (
@@ -11,6 +16,14 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
     output logic [DATA_WIDTH-1:0] PC_current,
     output logic [DATA_WIDTH-1:0] instruction,
     output logic                  ifu_valid,
+`ifdef PERF
+`ifdef VERILATOR
+    // 本模块自己的计数器块（只暴露数值，不含任何格式/名字）；索引见 perf_pkg.sv
+    output logic [63:0]           perf_blk [IFU_NR_CNT],
+    // 延迟直方图（P2.2）：独立小数组，桶号是模块本地 0..HIST_NR_BUCKET-1
+    output logic [63:0]           perf_hist [HIST_NR_BUCKET],
+`endif
+`endif
     AXI4.Master                   bus
 );
 
@@ -82,50 +95,41 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
 
 `ifdef PERF
 `ifdef VERILATOR
-    // 仿真专用性能计数器：Makefile PERF=1 且由 Verilator 编译时才包含。
-    // 复位后每拍恰好落入下面六类之一，六者之和等于总周期数。
-    logic [63:0] ifu_ar_stall_cnt;    // IDLE    && !ARready  ：取指地址发不出去
-    logic [63:0] ifu_ar_hs_cnt;       // IDLE    &&  ARready  ：取指地址握手
-    logic [63:0] ifu_r_stall_cnt;     // WAIT_RD && !Rvalid   ：等存储器返回指令
-    logic [63:0] ifu_fetch_cnt;       // WAIT_RD &&  Rvalid   ：取到指令
-    logic [63:0] ifu_hold_stall_cnt;  // HOLD    && !idu_ready：已取到，后端还没接走
-    logic [63:0] ifu_fire_cnt;        // HOLD    &&  idu_ready：指令交给后端
-    // 按 PC 所在存储区域统计取指次数和取指拍数（IDLE + WAIT_RD）
-    logic [63:0] ifu_fetch_region_cnt   [PERF_NR_REGION];
-    logic [63:0] ifu_fetch_region_cycle [PERF_NR_REGION];
-
+    // 取指六态（复位后每拍恰好落入其中一类）+ 按 PC 区域统计取指次数/拍数。
+    // 语义与重构前逐拍等价（六态之和 == 总周期，见 docs/Perf_design.md §6.3 的恒等式）。
     perf_region_e ifu_region;
     assign ifu_region = perf_region(PC_current);
 
+    perf_ctr u_ar_stall  (.clk, .rst_n, .inc(current == IDLE    && !bus.ARready), .val(perf_blk[IFU_AR_STALL]));
+    perf_ctr u_ar_hs     (.clk, .rst_n, .inc(current == IDLE    &&  bus.ARready), .val(perf_blk[IFU_AR_HS]));
+    perf_ctr u_r_stall   (.clk, .rst_n, .inc(current == WAIT_RD && !bus.Rvalid),  .val(perf_blk[IFU_R_STALL]));
+    perf_ctr u_fetch     (.clk, .rst_n, .inc(current == WAIT_RD &&  bus.Rvalid),  .val(perf_blk[IFU_FETCH]));
+    perf_ctr u_hold_stall(.clk, .rst_n, .inc(current == HOLD    && !idu_ready),   .val(perf_blk[IFU_HOLD_STALL]));
+    perf_ctr u_fire      (.clk, .rst_n, .inc(current == HOLD    &&  idu_ready),   .val(perf_blk[IFU_FIRE]));
+
+    for (genvar i = 0; i < PERF_NR_REGION; i++) begin : g_rgn
+        perf_ctr u_rgn_cnt (.clk, .rst_n, .inc(current == WAIT_RD && bus.Rvalid && ifu_region == i),
+                            .val(perf_blk[IFU_RGN_CNT + i]));
+        perf_ctr u_rgn_cyc (.clk, .rst_n, .inc(current != HOLD && ifu_region == i),
+                            .val(perf_blk[IFU_RGN_CYC + i]));
+    end
+
+    // 取指延迟直方图（P2.2）：AR 握手起算、R 回来那拍取值；桶 b = b+1 拍，末桶 = ">=8"。
+    // 与 IFU_FETCH 同拍完成 → Σ桶 == IFU_FETCH（校验 13）。
+    logic [3:0] fetch_lat;
+    logic [2:0] fetch_lat_bucket;
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            ifu_ar_stall_cnt   <= '0;
-            ifu_ar_hs_cnt      <= '0;
-            ifu_r_stall_cnt    <= '0;
-            ifu_fetch_cnt      <= '0;
-            ifu_hold_stall_cnt <= '0;
-            ifu_fire_cnt       <= '0;
-            for (int i = 0; i < PERF_NR_REGION; i++) begin
-                ifu_fetch_region_cnt[i]   <= '0;
-                ifu_fetch_region_cycle[i] <= '0;
-            end
-        end else begin
-            case (current)
-                IDLE:    if (bus.ARready) ifu_ar_hs_cnt      <= ifu_ar_hs_cnt + 1;
-                         else             ifu_ar_stall_cnt   <= ifu_ar_stall_cnt + 1;
-                WAIT_RD: if (bus.Rvalid)  ifu_fetch_cnt      <= ifu_fetch_cnt + 1;
-                         else             ifu_r_stall_cnt    <= ifu_r_stall_cnt + 1;
-                HOLD:    if (idu_ready)   ifu_fire_cnt       <= ifu_fire_cnt + 1;
-                         else             ifu_hold_stall_cnt <= ifu_hold_stall_cnt + 1;
-                default: ;
-            endcase
-            if (current != HOLD)
-                ifu_fetch_region_cycle[ifu_region] <= ifu_fetch_region_cycle[ifu_region] + 1;
-            if (current == WAIT_RD && bus.Rvalid)
-                ifu_fetch_region_cnt[ifu_region] <= ifu_fetch_region_cnt[ifu_region] + 1;
-        end
+        if (!rst_n)                                             fetch_lat <= 4'd0;
+        else if (current == IDLE && bus.ARvalid && bus.ARready) fetch_lat <= 4'd1;
+        else if (current == WAIT_RD && !bus.Rvalid)             fetch_lat <= fetch_lat + 4'd1;
+    end
+    assign fetch_lat_bucket = (fetch_lat >= 4'd8) ? 3'd7 : (fetch_lat[2:0] - 3'd1);
+
+    for (genvar i = 0; i < HIST_NR_BUCKET; i++) begin : g_lat
+        perf_ctr u_lat (.clk, .rst_n,
+                        .inc(current == WAIT_RD && bus.Rvalid && fetch_lat_bucket == 3'(i)),
+                        .val(perf_hist[i]));
     end
 `endif
 `endif
-
 endmodule

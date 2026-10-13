@@ -1,9 +1,13 @@
 # Trace 设计（simenv）
 
-> **状态**：v0.4（2026-10-02）。**T1–T4 已交付并实测**（证据见 §11 与 [refactor-history.md](refactor-history.md) §10）。
+> **状态**：v0.5（2026-10-03）。**T1–T4 已交付并实测**（证据见 §11 与 [refactor-history.md](refactor-history.md) §10）。
 > 落地时对本文档的订正/偏差都标了「**T2/T3/T4 订正**」，逐条可查。
 > **v0.4 订正（格式修正）**：环文件改成**纯文本定宽行**（v1 把结构化字段堆在每槽前 32 B，导致文件不能
 > `cat`/`grep`、编辑器里是乱码，违反 §1 第 1 条）。新布局见 §4.1，决策 #12 的订正见 §10。
+> **v0.5 订正（可读性与窗口）**：① 文件头加**列名行**（第 3 行，头 256 B → 448 B），`dump()` 也带一份（§3.1/§4.1/§4.4）；
+> ② 第 6/7 列（`body`/`note`）**逐列对齐**（body 定宽 26 → note 固定第 68 列，§3.1）；
+> ③ **默认不回显 stdout**（`TRACE_STDOUT=0` 也管 `ITRACE=1` 的历史回显，§3.5）；
+> ④ 过滤窗口补**上界** `TRACE_TO_CYCLE/TRACE_TO_INST`（闭区间，§3.4）。证据见 §11「v0.5 交付证据」。
 > **§10 的 12 条已敲定**（决策表见 §10；其中 #11 改为“彻底移除旧 TRACE 逻辑”）；看不懂的 4 条见 §14 白话解释。
 > 实施顺序与验收判据在 §11。
 
@@ -99,20 +103,34 @@
 ### 3.1 公共骨架（所有 kind 一致）
 
 ```
-<kind> <cycle> <inst_nr> <pc> <inst_hex> <body> [; <note>]
+<kind> <cycle> <inst_nr> <pc> <inst_hex> <body:26> <note>
+  0      2        13        24     33         42       68     ← 各列起点（0-based）
 ```
 
 | 字段 | 格式 | 说明 |
 |---|---|---|
-| `kind` | 1 字符 | `I` `M` `D` `E` `F`（`S` 保留不用） |
-| `cycle` | `%010` + PRIu64 | 仿真周期（口径 = `statistic.cycle_nr`） |
-| `inst_nr` | `%010` + PRIu64 | 第几条**退休**指令（口径 = `statistic.inst_nr`） |
-| `pc` | `%08x` 小写 | 无快照时用 `--------` 占位保列宽 |
-| `inst_hex` | `%08x` 小写 | 机器指令 |
-| `body` | 自由文本（≤ ~120 字符） | 见 §3.2 |
-| `note` | `; ` 之后 | 附加信息（写回值、`skip_ref`、trap 等） |
+| `kind` | 1 字符（第 0 列） | `I` `M` `D` `E` `F`（`S` 保留不用） |
+| `cycle` | `%010` + PRIu64（第 2 列） | 仿真周期（口径 = `statistic.cycle_nr`） |
+| `inst_nr` | `%010` + PRIu64（第 13 列） | 第几条**退休**指令（口径 = `statistic.inst_nr`） |
+| `pc` | `%08x` 小写（第 24 列） | 无快照时用 `--------` 占位保列宽 |
+| `inst_hex` | `%08x` 小写（第 33 列） | 机器指令 |
+| `body` | 自由文本，**右侧补空格到 26 列**（42..67） | 见 §3.2 |
+| `note` | 从第 **68** 列开始 | 附加信息（写回值、访存、`skip_ref`、trap 等） |
 
 硬约束：**一行一条、无换行、无制表符、无 ANSI 颜色码、行尾无空格**；定长定列，便于 `awk`/`sort`/`diff`；超过条目容量（160 B）在尾部用 `~` 标记截断。
+
+> **排版口径（v0.5 起；列起点由 `include/core/Trace.hpp` 的 `kCol*` 常量单点定义）**
+> 1. **前 5 列本来就定宽**（`kind` 1 + 空格 + `%010` + 空格 + `%010` + 空格 + `%08x` + 空格 + `%08x`），
+>    所以列名行与记录行**逐字符对齐**：`#` 落在 kind 列（列名行本身是注释），
+>    `cycle/inst_nr/pc/inst/body/note` 各落在 2/13/24/33/42/68 列。
+> 2. **第 6 列 `body` 定宽 26 列**（右侧补空格），因此第 7 列 `note` 从固定第 68 列起 ——
+>    `awk '{print substr($0,69)}'` 一次拿到所有 kind 的 note，`M` 的 `R M[…]`、`D` 的 `W data=…`、
+>    `I` 的 `; rd<=…` 不再各排各的。组装只有一处实现：`trace_body_note()`（§8 第 1 项）。
+> 3. **两个退化情形不补空格**（否则会引入前导/行尾空格，违反上面的硬约束）：
+>    `body` 为空 → 只写 note；`note` 为空 → 只写 body。`body` 超 26 列时不截断（内容撑开这一列，
+>    后续列逐行右移一位）—— 信息比"整齐"重要。
+> 4. `I` 行的 note 自带 `; ` 前缀（沿用迁移前 ITRACE 的写法），所以它的**值**在第 70 列；
+>    `M`/`D` 行的 note 直接在第 68 列。列名行里的 `note` 对准的是**首字符**。
 
 > **T2 订正（列口径的两条细则）**
 > 1. **`inst_nr` 的"当下"**：`I` 行取 `statistic.inst_nr`（该指令**已**退休）；`M`/`D` 行取 `statistic.inst_nr + 1`
@@ -125,10 +143,12 @@
 **I（指令）**
 
 ```
-I 000212509 000053108 800000e4 00000317 auipc t1,0x0   ; t1<=0x800000e4
-I 000212510 000053109 800000e8 00032303 lw    t1,0(t1) ; t1<=0x00000317
-I 000212511 000053110 800000ec 00000073 ecall          ; trap cause=11 mepc=800000ec
+I 0000000001 0000000001 8000000c 038000ef jal 0x38                  ; ra<=0x80000010
+I 0000000005 0000000002 80000044 ff410113 addi sp, sp, -0xc         ; sp<=0x80008ff4
+I 0000000009 0000000003 80000048 00000517 auipc a0, 0               ; a0<=0x80000048
+I 000212511 000053110 800000ec 00000073 ecall                       ; trap cause=11 mepc=800000ec
 ```
+（前三条是 npc 跑 dummy 的**实测**行 —— body 补到 26 列后 `;` 都在第 68 列。）
 
 - `body` = 反汇编（capstone；RV32E 寄存器名表已在 `Simulator.cpp:72-84`）；mnemonic 与操作数用单空格规整，不照抄 capstone 的列对齐，保证列宽可预测。
 - **补 3 项**：① `; rd<=value`（写回值，`rd==x0` 或未写回则省略）——定位"算错"的第一手信息；② `; trap cause=..mepc=..` / `; mret`（等 CSR/中断接入，之前先归入 `E`）；③ 只在写 CSR 时附注 `; csr<name><-value`，避免刷屏。
@@ -138,10 +158,11 @@ I 000212511 000053110 800000ec 00000073 ecall          ; trap cause=11 mepc=8000
 **M（访存）**
 
 ```
-M 000212510 000053109 800000e8 00032303 lw t1,0(t1) R M[800000e4]->00000317 len=4 mask=0xf
-M 000212517 000053110 800000f0 0012a023 sw a0,0(t0) W M[80009000]<-00000061 len=1 mask=0x1
-M 000212520 000053111 800000f4 00032303 lw t1,0(t1) R M[80009000]->00000061 len=4 mask=0xf mode=DBG
+M 0000000017 0000000005 80000050 00112423 sw ra, 8(sp)              W M[80008ffc]<-80000010 len=4 mask=0xf
+M 0000000129 0000000028 80000064 00064303 lbu t1, 0(a2)             R M[800005a8]->6c6c6548 len=1 mask=0x1
+M 000212520 000053111 800000f4 00032303 lw t1, 0(t1)               R M[80009000]->00000061 len=4 mask=0xf mode=DBG
 ```
+（前两条是 dummy 的实测行；第三条是 `mode=DBG` 的示意 —— 三条的 note 都在第 68 列。）
 
 - 方向用 `R`/`W`（比 `>>`/`<<` 醒目且好 `awk`）；`M[addr]->data` / `M[addr]<-data` 也带 `len`（1/2/4，由 mask 推出）与 `mask`（npc 的 DPI 天然带 `wmask`）。
 - **`mode=DUT|DBG`**：区分 RTL 真实访存与调试器/表达式求值触发的读（sdb 的 `x`/`p`），默认 `DUT`，只有 sdb 路径标 `DBG`。**这条必须一开始就设计**，否则调试器自己的读会把 trace 污染得一塌糊涂。
@@ -161,9 +182,10 @@ M 000212520 000053111 800000f4 00032303 lw t1,0(t1) R M[80009000]->00000061 len=
 **D（设备）**
 
 ```
-D 000212517 000053110 800000f0 0012a023 sw a0,0(t0) Dev#3 uart@10000000 W data=0x00000061 mask=0x1 byte='a' ; skip_ref
-D 000212600 000053200 800000a8 0000a303 lw a0,0(sp) Dev#2 clint@10000048 R +0x00 -> 0x0001c2f3 ; mtime lo
+D 0000001611 0000000365 8000003c 00a2a023 Dev#0 uart@10000000       W data=0x00000048 mask=0xffffffff byte='H' ; skip_ref
+D 000212600 000053200 800000a8 0000a303 Dev#1 clint@10000048        R +0x00 -> 0x0001c2f3 ; mtime lo
 ```
+（第一条是 dummy 的实测行：`Dev#0 uart@10000000` 补到 26 列后 `W data=…` 在第 68 列；第二条示意。）
 
 - `Dev#<idx> <name>@<base>` + 方向 + 字段；idx/name/base 全部来自设备表（§6），不在代码里硬编码。
 - 附注：`; skip_ref`（该访问触发了 `difftest_skip_ref()`）；`byte='a'` 这类"人类可读"解码只给最常用的设备加，不做通用寄存器解码。
@@ -273,68 +295,96 @@ F 000212560 000053196 800000d4 00008067 ret   main+0x44  depth=1 ->0x80000044
 | 参数 | 默认 | 作用 |
 |---|---|---|
 | `TRACE_KINDS=IMDE` | 编译进来的全部 kind | 只记录指定类别 |
-| `TRACE_FROM_CYCLE=<n>` | 0 | 从第 n 个周期开始记 |
-| `TRACE_FROM_INST=<n>` | 0 | 从第 n 条退休指令开始记 |
+| `TRACE_FROM_CYCLE=<n>` | 0 | 从第 n 个周期开始记（下界，**含**） |
+| `TRACE_TO_CYCLE=<n>` | 无上界 | 记到第 n 个周期为止（上界，**含**） |
+| `TRACE_FROM_INST=<n>` | 0 | 从第 n 条退休指令开始记（下界，含） |
+| `TRACE_TO_INST=<n>` | 无上界 | 记到第 n 条退休指令为止（上界，含） |
 | `TRACE_PC=<lo>-<hi>` | 全空间 | 只记 pc 落在区间的记录 |
 | `TRACE_ADDR=<lo>-<hi>` | 全空间 | 只记地址落在区间的 M/D 行 |
 
+`cycle`/`inst_nr` 是**闭区间窗口** `[from, to]`：只给 `from` = "从第 n 拍起"，只给 `to` = "到第 n 拍为止"，
+两个都给 = 只记这一小段 —— 跑几十万条指令时，这比"环里最后 N 条"更可控（也是"别一股脑全打印"的正解）。
+两端是分开解析的（`KEY=value` 先后顺序无意义），所以在 `Config::parse()` 收尾处一次性校验：
+`from > to` 直接 `ERROR: …` + usage + `exit(1)`，不静默跑出一份空环。
+
 理由：环只有 N 条，跑几十万条指令时"最后 N 条"常常正好是你想要的；配合 PC 过滤能把噪声压掉 100×，也让昂贵的反汇编只在命中时发生。
 
-> **T3 落地**：五个过滤参数全部实现（`Config::TraceConfig` → `Tracer::configure()` → `Tracer::wanted()/wanted_mem()`），
+> **T3 落地**：七个过滤参数全部实现（`Config::TraceConfig` → `Tracer::configure()` → `Tracer::wanted()/wanted_mem()`），
 > 判定点确实在格式化之前（`itrace.cpp` 里 `logbuf` 写完之后、`trace_format_body()` 之前；
 > `mtrace.cpp`/`dtrace.cpp` 里 `begin()` 不通过就直接返回，capstone 一次都不调）。实测见 §11 的 T3 表。
 >
 > **注意两点**：
-> 1. 环文件是**定长**的（§4.1：256 B + N×192 B），所以 `TRACE_KINDS=MD` 的"变小"体现在 **`count` 与内容**，
->    不体现在文件大小（始终 196864 B）。
+> 1. 环文件是**定长**的（§4.1：448 B + N×192 B），所以 `TRACE_KINDS=MD` 的"变小"体现在 **`count` 与内容**，
+>    不体现在文件大小（始终 197056 B）。
 > 2. `TRACE_ADDR` 只作用于 `M`/`D` 行（其它 kind 没有访存地址）；`TRACE_PC` 作用于所有 kind 的"归属指令 pc"。
 
 ### 3.5 与现有 stdout 行为的关系（对拍红线）
 
 | 场景 | 现状 | 迁移后 |
 |---|---|---|
-| `ITRACE=1` 逐条打印 | 打，且是 S4 基线的一部分（`itrace.log` 1431 行） | **逐字节不变**：改由 `Tracer::emit()` 内部负责这条历史回显（同一时间点、同一格式） |
-| `ITRACE=1` 的 `on_report` 环 dump | 打 16 条（`InstTracer::print_irring()` + 青色头尾行） | **旧实现整体删除**（决策 #11）：改由 `Tracer::dump()` 输出统一格式的最近 N 条 → 这是一次**有意的基线变更**，T1 收尾时一次性重冻 |
+| `ITRACE=1` 逐条打印 | 打，且是 S4 基线的一部分（`itrace.log` 1431 行） | **默认不打**（v0.5 起）：trace 只落盘，stdout 干净。要那串逐字节历史回显就 `TRACE_STDOUT=1` —— 此时由 `Tracer::emit()` 打 `Record::echo`（同一时间点、同一格式、逐字节不变） |
+| `ITRACE=1` 的 `on_report` 环 dump | 打 16 条（`InstTracer::print_irring()` + 青色头尾行） | **旧实现整体删除**（决策 #11）：改由 `Tracer::dump()` 输出统一格式的最近 N 条（首行后带列名行，§4.4）→ 这是一次**有意的基线变更**，T1 收尾时一次性重冻 |
 | `MTRACE/DTRACE=1` | 无输出 | 默认**只落盘**、不刷屏；`TRACE_STDOUT=1` 才逐条打 |
 | 默认（无 trace 开关） | — | **零新增 stdout 行、零新增文件** |
 | 新增配置回显行 | — | 只在显式给出 `TRACE_*` 参数时打印一行摘要 |
 
-> **T2/T3 落地**：上表逐条实现。补充两条实测口径：
+> **T2/T3 落地 + v0.5 口径变更**：上表逐条实现。补充三条实测口径：
 > 1. **`TRACE_STDOUT=1` 与程序自身的 stdout 会交错**：UART 写进来的字符是程序输出（`putchar`），
 >    紧随其后的 trace 行会接在同一行上（实测 dummy：写入环 107 条 M 行，stdout 里只有 82 行是"行首"）。
 >    要数记录条数就看**环文件/banner 里的 `count`**，不要数 stdout 的行。
-> 2. **`ITRACE=1` 的历史回显不受 `TRACE_STDOUT` 影响**：I 行的回显（`Record::echo`）是无条件的，
->    带了 `TRACE_STDOUT=1` 也不会为 I 行再打一遍纯文本版（避免同一拍双份）。
+> 2. **`TRACE_STDOUT` 管住全部回显**（v0.5）——包括 `ITRACE=1` 的历史回显：默认 `0` 时**一条都不打**
+>    （dummy 实测：`build/npc-itrace` stdout 65 行、trace 行 **0** 行；`build/npc-noperf-itrace-mtrace-dtrace`
+>    stdout 17 行、trace 行 **0** 行）；`1` 时**每条记录都回显**、一条不多一条不少：
+>    `npc-itrace` 1426 行 = 65 行基础 + 1 行配置摘要（`[trace] kinds=IE ring=1024 file=… stdout=1 dump=0`）+ 1360 条记录，
+>    `npc-noperf-itrace-mtrace-dtrace` 1739 行 = 17 + 1 + 1721 条（I=1360、M+D=361，与环文件 `count=1721` 一致）。
+>    I 行打 `Record::echo` —— 逐字节等于迁移前的 ITRACE 行（含 ANSI 与换行，
+>    形如 `\x1b[1;34m[cycle=1] [inst_nr=1] [PC=0x8000000c] inst: 038000ef jal\t0x38\n\x1b[0m`）——
+>    实测 1360 行 `[cycle=` 与迁移前基线**逐字节相同**（§11 v0.5 证据）；
+>    没有 echo 的 M/D/E/F 打环内那行文本（stdout 上它前面会带一个 `\x1b[0m` 颜色复位）——
+>    同一拍只出现一次，不会双份。
+>    因此 **`refactor-history.md` §9.3 那条"ITRACE=1 逐条回显逐字节对拍"现在要带 `TRACE_STDOUT=1` 跑**（见 §11）。
+> 3. **`TRACE_*` 是程序参数、不是环境变量**（`TRACE_FILE` 例外，两种写法都行）：`TRACE_STDOUT=1 ./sim --batch x.bin`
+>    会**静默无效**（`Config::parse` 只从 `KEY=value` 位置参数里收），要写成 `./sim TRACE_STDOUT=1 --batch x.bin`
+>    （按仓库惯例，参数排在镜像路径之前）。实测踩到过，记在 §11 的 v0.5 小节。
+> 4. **"回显"与"落盘"是两件事**：`TRACE_STDOUT=0` 不影响环文件内容（I 行的 `echo` 缓冲照旧填，
+>    sdb 的监视点展示要用它），只是不往 stdout 写。
 
 ## 4. 环形缓冲与落盘（mmap 环形文件）
 
-### 4.1 文件布局（**纯文本**：两行头 + 定宽行）
+### 4.1 文件布局（**纯文本**：三行头 + 定宽行）
 
 ```
-offset 0    : header（256 B）= 注释行 192 B + 计数行 64 B
-offset 256  : entry[0] ... entry[N-1]（每条 192 B = 191 字符 + '\n'）
+offset 0    : header（448 B）= 注释行 192 B + 计数行 64 B + 列名行 192 B
+offset 448  : entry[0] ... entry[N-1]（每条 192 B = 191 字符 + '\n'）
 ```
 
 文件里**没有一个二进制字段、也没有一个 NUL 字节** —— 它就是一份普通的定宽文本日志：编辑器里直接翻、
-`grep`/`awk`/`sort`/`wc -l` 都能用，**不需要任何专用脚本**。前两行长这样（npc + ITRACE 跑 dummy 实测）：
+`grep`/`awk`/`sort`/`wc -l` 都能用，**不需要任何专用脚本**。文件长这样（npc 跑 dummy 实测 `head -5`；
+`build/npc-noperf-itrace-mtrace-dtrace` + `TRACE_FROM_INST=1 TRACE_TO_INST=200`，取窗口是为了让 `count` 小于环容量、
+下面两条就是**最早**的两条记录；文件里列名行是补空格到 191 字符的，这里按剪裁后的样子显示）：
 
 ```
-#SIMTRACE v2 ring=1024 kinds=IE isa=riscv32e plat=npc build=Oct  2 2026 11:33:39 prog=dummy args=ring=1024
-count=00000000000000000555 next=00000000000000000555
-I 0000000001 0000000001 8000000c 038000ef ; ra<=0x80000010
-I 0000000005 0000000002 80000044 ff410113  -0xc ; sp<=0x80008ff4
+#SIMTRACE v2 ring=1024 kinds=IMDE isa=riscv32e plat=npc build=Oct  3 2026 18:49:22 prog=dummy args=ring=1024
+count=00000000000000000243 next=00000000000000000243
+# cycle      inst_nr    pc       inst     body                      note
+I 0000000001 0000000001 8000000c 038000ef jal 0x38                  ; ra<=0x80000010
+I 0000000005 0000000002 80000044 ff410113 addi sp, sp, -0xc         ; sp<=0x80008ff4
 ```
 
 ```c
-/* 头部两行也是文本：字段名可 grep，定宽十进制便于正则/排序 */
+/* 头部三行也是文本：字段名可 grep，定宽十进制便于正则/排序 */
 char head[192];    /* "#SIMTRACE v2 ring=… kinds=… isa=… plat=… build=… prog=… args=…" + 空格填充 + '\n' */
 char stats[64];    /* "count=000…555 next=000…555" + 空格填充 + '\n'（先写记录、后写它） */
+char cols[192];    /* 列名行：与记录行的列逐字符对齐（§3.1），'#' 落在 kind 列 → 自身仍是注释 */
 
 /* 每条记录 = 一整行：191 字符（不足用**空格**补齐）+ '\n' */
 char line[192];
 ```
 
-- 尺寸：1024 × 192 B + 256 B = **196864 B**（≈192 KB）；`TRACE_RING` 可调（编译期）。
+- 尺寸：1024 × 192 B + 448 B = **197056 B**（≈192 KB）；`TRACE_RING` 可调（编译期）。
+- **列名行**（v0.5 新增，第 3 行）：`head -3` 就能回答"每一列是什么"，不用翻文档；`grep -c '^I '` 之类的
+  脚本不受影响（它自己是 `#` 开头的注释行）。**文件头与 `dump()` 用同一个函数生成**（`format_cols_line()`），
+  不会两处走样；列宽改了它自动跟（§3.1 的 `kCol*` 常量）。
 - **为什么不留结构化二进制字段**（v1 曾把 `kind/pc/inst/len/cycle/inst_nr` 堆在每槽前 32 B，见 §10 决策 #12 的订正）：
   那等于交出一个**只能靠专用脚本读**的文件 —— `cat` 时数字段与 NUL 填充混进可读行之间（非法 UTF-8 显示成乱码）、
   `grep` 会把它判成 binary、编辑器里根本看不了，**直接违反本文档 §1 第 1 条**。而 `kind`/`cycle`/`inst_nr`/`pc`/`inst`
@@ -345,9 +395,9 @@ char line[192];
   不会出现"半行 + 旧尾巴"。
 - 顺序：环装满之前物理顺序 = 时间顺序；**环满之后**文件是从最旧一条起算的一圈（`count`/`next` 记着写到哪了）。
   要时间序就 `sort -n -k2 <file> | tail`（第 2 列是 cycle），或者用程序自己的 dump（已按时间序）。
-- 未用到的槽是**空行**（191 空格 + '\n'）：`wc -l` 恒为 `N + 2`，`行数 - 2 - 记录数 = 空闲槽数`。
+- 未用到的槽是**空行**（191 空格 + '\n'）：`wc -l` 恒为 `N + 3`，`行数 - 3 - 记录数 = 空闲槽数`。
 - 计数行是定宽 20 位十进制：覆盖写不会"越写越短"，`grep -o 'count=[0-9]*'` 即可拿总条数。
-- 每次 run 覆盖整份文件（头两行 + 全部槽），所以文件里只有本次 run 的记录。
+- 每次 run 覆盖整份文件（头三行 + 全部槽），所以文件里只有本次 run 的记录。
 - 顺序保证：**先写记录行、再更新计数行**；崩溃最多丢"正在写的那一条"，不会把半行当有效数据。
   （相比 v1 的"两次 8 字节对齐写"，计数行现在是 53 B 文本、理论上可被撕 → 条目本身不受影响，
   计数行读不出时按"数所有以 `I/M/D/E ` 开头的行"兜底。）
@@ -371,8 +421,10 @@ char line[192];
 ### 4.4 dump 与"运行时打印"
 
 - 崩溃/诊断路径（`report_diagnostics()`）→ 把环按时间序打到 stdout，首尾各一行说明（`---- trace (last N) ----` / `---- end of trace ----`）。
+  首行说明之后的**第 1 行是列名行**（同一个 `format_cols_line()` 生成，与文件头第 3 行逐字节同源）—— 崩溃现场只有
+  一份 stdout 日志时，也能看懂每列是什么。
 - 正常结束：默认**不再 dump 到 stdout**（避免把 MTRACE 的 stdout 变成长篇，也保住 T1 的逐字节基线）；要 dump 就 `TRACE_DUMP=1`。
-- `TRACE_STDOUT=1`：逐条刷屏（性能与对拍后果自担），只用于交互式调试。
+- `TRACE_STDOUT=1`：逐条刷屏（性能与对拍后果自担），只用于交互式调试；`ITRACE=1` 的历史回显也归它管（默认 `0` = 一条不打，§3.5）。
 - 文件里**永远是无颜色码的纯文本**；stdout 可加颜色。v0.4 起文件本身也是**能直接看**的定宽文本
   （无二进制字段、无 NUL、无 ANSI），`cat`/编辑器/`grep` 都行（§4.1）。
 
@@ -432,7 +484,8 @@ Verilator 不能"回溯"，但有成熟替代：
 > 2. **flash 的大小取 `SoC.cpp` 的 `FLASH_SIZE`（`0x10000000`）**，不是草案里的 `0x2000000` ——
 >    以代码（宿主侧实际的镜像缓冲区）为准。
 > 3. `Dev#<idx>` = **表行号**（本实现的顺序是 `uart=0, clint=1, mrom=2, flash=3, pmem=4`）；
->    §3.2 示例里的 `Dev#2/#3` 只是示意，不是硬约定 —— 表行号在进程生命周期内稳定，脚本按名字匹配更稳。
+>    §3.2 的 D 行示例按此写成 `Dev#0 uart` / `Dev#1 clint`（v0.5 统一）；`Dev#N` 在进程生命周期内稳定，
+>    但脚本**按名字匹配更稳**（表顺序属实现细节）。
 > 4. 查表函数 `device_lookup()` 取**首个命中**（区间已保证不重叠）；`dev_kind_name()` 给 `MMIO/RAM/ROM`。
 
 - 三个用途：① DTRACE 的 `Dev#idx name@base`；② MTRACE 附区域名（顺带区分"设备访存"与"内存访存"）；③ 将来"MMIO 访问自动 `skip_ref`"的判定依据（现在 skip 由 RTL 显式调用 `Timer.sv` / `UART.sv`，不急着改）。
@@ -457,9 +510,10 @@ Verilator 不能"回溯"，但有成熟替代：
 |---|---|---|
 | `TRACE_FILE=<path>` | `$(SIM_BIN_DIR)/<isa>-<platform>-<prog>.trace` | 覆盖落盘路径 |
 | `TRACE_KINDS=IMDE` | 全部已编译 kind | 类别过滤 |
-| `TRACE_FROM_CYCLE=<n>` / `TRACE_FROM_INST=<n>` | 0 | 起始窗口 |
+| `TRACE_FROM_CYCLE=<n>` / `TRACE_FROM_INST=<n>` | 0 | 窗口下界（含） |
+| `TRACE_TO_CYCLE=<n>` / `TRACE_TO_INST=<n>` | 无上界 | 窗口上界（含）；`from > to` 报错退出 |
 | `TRACE_PC=lo-hi` / `TRACE_ADDR=lo-hi` | 全空间 | 范围过滤 |
-| `TRACE_STDOUT=1` | 0 | 逐条刷屏 |
+| `TRACE_STDOUT=1` | 0 | 逐条刷屏（v0.5 起**也管 `ITRACE=1` 的历史回显**） |
 | `TRACE_DUMP=1` | 0 | 正常结束时 dump 环到 stdout |
 | `WAVE_SLICE=<cycles>` | 0（关） | 波形分片周期数 |
 | `WAVE_KEEP=<k>` | 4 | 保留最近几片 |
@@ -551,6 +605,7 @@ Verilator 不能"回溯"，但有成熟替代：
 | T2 ✅ | MTRACE（npc DPI）+ `E` 事件（difftest mismatch / 看门狗 / 监视点 / trap） | 已交付（2026-10-01，证据见下） |
 | T3 ✅ | DTRACE（设备表）+ 运行期过滤参数 | 已交付（2026-10-01，证据见下） |
 | T4 ✅ | WaveTrace 滚动分片 | 已交付（2026-10-01，证据见下） |
+| v0.5 ✅ | 列名行 + body/note 对齐 + 默认不回显 + 窗口上界（2026-10-03） | 已交付（证据见下「v0.5 交付证据」） |
 | T5 | FTRACE（ELF 符号）+（可选）SoC 的 MTRACE tap | 未开始 |
 
 **T1 交付证据（2026-10-01）**
@@ -583,9 +638,9 @@ Verilator 不能"回溯"，但有成熟替代：
 | T2：短 `CYCLES`/`STALL` 下能复现 `E` 事件 | `CYCLES=500` 跑 dummy → dump 末行 `E 0000000500 0000000112 800000a4 00060793 watchdog: cycle budget CYCLES=500 exceeded`；`STALL=5` → `E 0000000018 0000000004 80000050 00112423 watchdog: no instruction committed in the last 5 cycles`；监视点（`w $pc` + `c`）→ `E … watchpoint #0 $pc = 0x80000044`；BAD TRAP（自造 `addi a0,x0,1; ebreak` 镜像）→ `E 0000000151 0000000038 800000a4 00100073 BAD TRAP exit code=1` |
 | T2：环文件可读、顺序正确 | 自写解析器逐条读：header（magic/version/entry_size=192/nents=1024/isa/platform/prog/build_time/args）+ `count/next` 与条目内容一致；`cycle/inst_nr` 单调不减，`E` 行是该场景的最后一拍（**v0.4 订正**：头部已是文本行 `#SIMTRACE v2 …` + `count=… next=…`，按 §4.1 读，`grep` 即可） |
 | T3：过滤参数生效 | `TRACE_KINDS=M` → `kind_mask=0x2`、环里只有 107 条 M；`TRACE_KINDS=D` → `0x4`、只有 26 条 D；`TRACE_FROM_INST=500` → 17 条；`TRACE_FROM_CYCLE=2400` → 6 条；`TRACE_PC=80000098` → 26 条（全是该 pc 的写）；`TRACE_PC=80000020-80000050` → 3 M + 26 D（D 的 pc 落在区间内）；`TRACE_ADDR=80008f00-80008fff` → 15 条；参数非法一律 `ERROR: …` + `exit(1)`（6 个反例逐个验过） |
-| T3：`TRACE_KINDS=MD` 时"文件里没有 `I` 行且明显变小" | **口径订正**：环文件是定长的（196864 B），"变小"体现在 **`count` 与内容**：默认 133 条 → `TRACE_KINDS=M` 107 条 → `TRACE_KINDS=D` 26 条；`I` 行在 M/D-only 的构建里根本不存在（无 ITRACE 观察者），在 IMDE 构建里由过滤挡掉 |
+| T3：`TRACE_KINDS=MD` 时"文件里没有 `I` 行且明显变小" | **口径订正**：环文件是定长的（196864 B；**v0.5 后头部 256→448，故为 197056 B**），"变小"体现在 **`count` 与内容**：默认 133 条 → `TRACE_KINDS=M` 107 条 → `TRACE_KINDS=D` 26 条；`I` 行在 M/D-only 的构建里根本不存在（无 ITRACE 观察者），在 IMDE 构建里由过滤挡掉 |
 | T4：崩溃/看门狗结束时最后一片存在且能被 GTKWave 打开 | npc：`WAVE_SLICE=100 WAVE_KEEP=3` 跑完只剩 `_cat0023/24/25.vcd`，时间区间首尾相接（`#4600-4799`/`#4800-4999`/`#5000-5031`），三片 `vcd2fst` 严格解析通过；SoC：`WAVE_SLICE=2000 WAVE_KEEP=2` → 只剩 `_cat1307/1308.vcd`（各 4000 / 3652 个时间戳），同样解析通过 |
-| 回归：默认路径零变化（对拍） | 双平台 12 例（npc/SoC × dummy,sum,fib,crc32,mersenne,prime）与 **T1 二进制**归一化后 **IDENTICAL=12 / DIFF=0**；`ITRACE=1` 逐条回显 621 行逐字节一致 |
+| 回归：默认路径零变化（对拍） | 双平台 12 例（npc/SoC × dummy,sum,fib,crc32,mersenne,prime）与 **T1 二进制**归一化后 **IDENTICAL=12 / DIFF=0**；`ITRACE=1` 逐条回显 621 行逐字节一致（**v0.5 起这条要带 `TRACE_STDOUT=1` 跑** —— 默认已不回显，§3.5） |
 | 构建 0 告警 | `build/npc`、`build/npc-mtrace-dtrace`、`build/npc-itrace`、`build/npc-mtrace-diff`、`build/npc-trace-mtrace-dtrace`、`build/SoC`、`build/SoC-trace-mtrace-dtrace` 全部 `grep -c 'warning:'` = 0 |
 | 冒烟 | `bash simenv/tests/run_smoke.sh --build` → `PASS=14 FAIL=0`（T7 已加固：`mtrace_*`/`dtrace_*`/`trace_event` 不许出现在引擎里） |
 
@@ -616,11 +671,77 @@ Verilator 不能"回溯"，但有成熟替代：
   建议单独一笔修（两条路：让 dlopen 的 .so 与头文件同版本，或给 `dlopen` 路径加 env 覆盖 + 启动自检）。
 
 
+**v0.5 交付证据（2026-10-03）**
+
+改动范围：`include/core/Trace.hpp`（列布局常量 + `kTraceColsWidth` 注释）、`src/core/trace.cpp`（`format_cols_line()`、
+`fputs_trimmed()`、`dump()`）、`src/monitor/{itrace,mtrace,dtrace}.cpp`（body/note 第 6/7 列组装）、
+`include/core/Config.hpp` + `src/core/config.cpp`（`TRACE_STDOUT` 默认 0、`TRACE_TO_*` 闭区间）。
+构建：`build/npc`、`build/npc-itrace`、`build/npc-noperf-itrace-mtrace-dtrace`、`build/SoC` 重编 → `warning:` **0**。
+
+判据（npc 平台，dummy = `dummy-riscv32e-npc.bin`，本次重建的镜像）：
+
+| 判据 | 实测结果 |
+|---|---|
+| 环文件第 3 行是列名行、列起点与 §3.1 一致 | `head -c 448 <f> \| tail -c +257` = **192 B**、末字节 `\n`；内容 `# cycle      inst_nr    pc       inst     body … note`。列起点实测：`#`@0 / `cycle`@2 / `inst_nr`@13 / `pc`@24 / `inst`@33 / `body`@42 / `note`@68 —— I 行的 `;` 落在 68 列、值在 70 列；M/D 行的 note 直接起于 68 列 |
+| 第 6/7 列逐列对齐 | dump 里 `I 0000000001 0000000001 8000000c 038000ef jal 0x38 … ; ra<=0x80000010`：body 从 42 列起、右补空格到 26 字符宽、note 起于 68 列；M 行（`W M[80008ffc]<-80000010 len=4 mask=0xf`）的 note 同样起于 68 列 —— 不同行长度的行之间也对齐 |
+| 文件尺寸不变 | 197056 B = 448（192+64+192）+ 1024×192 |
+| 定宽 vs 剪裁 | **文件**每行 191 字符 + `\n`（补空格，见上「文件长这样」）；**stdout**（dump / `TRACE_STDOUT=1`）行尾不留空格（`fputs_trimmed()` 剪裁） |
+| 默认不回显 | `build/npc-itrace`（= Makefile 默认 `ITRACE=1`）跑 dummy：stdout **65 行、`[cycle=` 行 0**；环文件照旧落盘（`build/npc-itrace/riscv32e-npc-dummy.trace`）。`ITRACE=0` 变体（`build/npc`）不落盘 |
+| `TRACE_STDOUT=1` 全回显、且逐字节等于迁移前 | 同上二进制 + `TRACE_STDOUT=1`：1426 行 = 65 + 1（摘要 `[trace] kinds=IE ring=1024 … stdout=1 dump=0`）+ **1360 条**记录；其中 1360 行 `[cycle=…]` 与**迁移前基线二进制**的 1360 行 `cmp` **逐字节相同**（不做任何归一化） |
+| 过滤窗口是闭区间 | `TRACE_TO_INST=50` → `count=50`、末条 `inst_nr=50`；`TRACE_FROM_INST=100 TRACE_TO_INST=200` → `count=101`、首条 `inst_nr=100`、末条 `inst_nr=200`；`TRACE_FROM_CYCLE=1000 TRACE_TO_CYCLE=1200` → `count=46`、首条 `cycle=1001`、末条 `cycle=1197`（该镜像没有正好第 1000 拍退休的指令） |
+| 非法窗口 | `TRACE_FROM_INST=200 TRACE_TO_INST=100` → stderr `ERROR: TRACE_FROM_INST= is above TRACE_TO_INST=`、rc=1、**不建环文件**（`TRACE_FILE=/tmp/bad.trace` 没被创建） |
+| dump 带列名行、且不再多一个空行 | `CYCLES=500`（程序参数）触发看门狗：`---- trace (last 113) ----` 的**下一行就是列名行**（剪裁过、无行尾空格），随后是记录、`---- end of trace ----` 收尾（修复前这里会多出一个空行，见「顺带修掉的坑」） |
+| 对拍（默认路径零变化） | 双平台 12 例逐字节一致（见下） |
+| 冒烟 | T2 + T7 + npc 6 例 + SoC 5 例 → `PASS=13 FAIL=0`（T6 只在 `--build` 路径跑，故文档口径的 14 = 13 + T6；本轮 `--build` 卡在工作区的 `include/npc.h` 改动上，见「本轮的流程/环境问题」） |
+
+**对拍（v0.5 树 vs 迁移前基线，逐字节）**
+
+基线：`git worktree add --detach /tmp/v05base HEAD`（HEAD 的树 = v0.5 之前，**只读**，不动历史），
+在 worktree 里编出 `ITRACE=0` / `ITRACE=1` 两套二进制（额外补了一条与本工作区一致的 capstone 头路径）。
+
+| 平台 | 用例 | 结果 |
+|---|---|---|
+| npc | dummy, sum, fib, crc32, mersenne, prime | **IDENTICAL 6/6** |
+| SoC | dummy, sum, fib, crc32, mersenne, prime | **IDENTICAL 6/6** |
+
+归一化只抹四类“必然不同”的东西（脚本 `/tmp/norm_sim.sh`）：ANSI 色码、日志前缀里的绝对路径、`pmem host ptr` 堆地址、
+`Build time` 时间戳 —— PC / 寄存器 / inst 计数 / 程序输出等**仿真语义字符一律保留**。
+ITRACE 回显那条对拍不用归一化：1360 行 `[cycle=` 直接 `cmp` 相同。
+
+**v0.5 顺带修掉的坑**
+
+- **`fputs_trimmed(fp, cols, kTraceColsText)` 传错长度**：第二参要的是**文本宽度**（不含结尾 `\n`，=191），
+  传了缓冲长度（192）→ 缓冲末尾的 `\n` 被当正文打出来，dump 里因此**多出一个空行**。
+  修法：新增 `kTraceColsWidth = kTraceColsText - 1`，并把“宽度 vs 缓冲长度”的区别写进 `Trace.hpp` 与
+  `fputs_trimmed()` 的注释（实测踩到过）。
+- 镜像：本轮按 §「回归验证」的口径用 `make -C am-kernels/tests/cpu-tests ARCH=riscv32e-{npc,SoC}`（各 **35** 例）
+  重建了 cpu-tests 镜像（此前被清得只剩 dummy）。注意这条流程**不替换 `MAINARGS` 占位串**，
+  dummy 会原样打印 `the_insert-arg_rule_in_Makefile_will_insert_mainargs_here` → UART 字符数变多，
+  条数（本轮 dummy：I=1360、M+D=361）**不能和 T2 时代记的 133/107/26 直接比**；这只影响条数，不影响行为。
+
+**本轮的流程/环境问题（待决策，未改）**
+
+1. `simenv/tests/run_smoke.sh` 里写死 `build/npc` / `build/SoC`（= `ITRACE=0` 变体），而 Makefile 的默认已是
+   `ITRACE ?= 1`（→ `build/npc-itrace`）→ 直接 `bash simenv/tests/run_smoke.sh --build` 会停在
+   `make: 没有规则可制作目标 … build/npc/sim_TopNPC`。当前跑法是显式带 `ITRACE=0`（环境变量会被 `make` 的 `?=` 收下）。
+   要么把脚本路径改成 `npc-itrace`/`SoC-itrace`，要么在脚本里钉死 `ITRACE=0` —— 请定。
+2. `simenv/README.md` 的开关表里 `ITRACE=1` 一行的“默认”仍写 0，与 Makefile 的 `ITRACE ?= 1` 不一致（v0.4 改默认时没同步）。
+3. **`--build` 目前编不过**（与本改动无关）：工作区 `simenv/include/npc.h` 刚被改成只留 `extern "C"` 声明
+   （去掉了 `#include "common.h"` 与 `SIMLOG/IOLOG/MEMLOG/INSTLOG` 宏），于是 `src/monitor/sdb/expr.cpp:1`
+   （`#include "npc.h"` 第一行，后面用到 `uint32_t`/`word_t`/`vaddr_t`/`ARRLEN`）**编译失败**：
+   `npc.h:6:17: error: variable or field 'handle_mem_access_error' declared void`（`uint32_t` 未声明）。
+   要么让 `expr.cpp` 自己 `#include "common.h"`（或 `<cstdint>`），要么在 `npc.h` 里补回该包含。
+   本轮 v0.5 的证据都来自那个改动**之前**（18:45–18:52）编出的二进制，无 `--build` 的冒烟因此仍可用。
+
+
+
 `Tracer`（事件流/文本/环形/崩溃取向）与 `Perf`（结构化采样/列式/全量/绘图取向）**同构但分离**：共享"装配模式"与"产物策略"，不共享类。现在就留三道缝隙：
 
 1. `core/OutputPaths.hpp`：产物路径/命名公共工具（`isa-platform-prog` 前缀 + 目录策略），Trace 与 Perf 共用。
 2. 引擎三挂点：`on_cycle`（采样） / `perf_report()`（正常结束，见 `Simulator.cpp:32-60`） / `report_diagnostics()`（崩溃）。
 3. 自描述文件头：trace 的 header 与 perf 的 CSV 列头同一套规矩（列名/单位/版本），第三方脚本（gnuplot/python）才能稳定解析。
+   —— trace 侧**已落地（v0.5）**：文件头第 3 行是列名行，`dump()` 的首行说明后也带一份（§4.1/§4.4，
+   同一个 `format_cols_line()` 生成，不会两处走样）；perf 侧还只有 `VCD_FILE`/`PERF_FILE`，CSV 列头待做。
 
 `Perf` 建议形态（不在本次实现）：`class Perf { void declare_column(name, unit, desc); void sample(key, value); void flush_csv(path); }` + 采样本体（计数器/直方图）。
 
@@ -638,7 +759,7 @@ Verilator 不能"回溯"，但有成熟替代：
 - 波形：`verilated_vcd_c.cpp:135-190,182`、`verilated_vcd_c.h:120,286`
 - 实测规模：dummy 555 inst / 2485 cycles（CPI 4.48）；prime 53108 inst / 212509 cycles（CPI 4.00）
 - **T1 实测（2026-10-01）**：
-  - 环文件尺寸 = **196864 B = 256 + 1024×192**，与 §4.1 的布局逐字节吻合；头部两行 = `#SIMTRACE v2 ring=1024 kinds=IE isa=riscv32e plat=npc …` + `count=… next=…`（v0.4 后的口径；v1 当时是 `magic/version=1/entry_size=192/nents=1024/kind_mask=0x9(I|E)` 的二进制头，信息量等价）。
+  - 环文件尺寸 = **196864 B = 256 + 1024×192**（**v0.5 后 197056 B = 448 + 1024×192**，§4.1），与 §4.1 的布局逐字节吻合；头部两行 = `#SIMTRACE v2 ring=1024 kinds=IE isa=riscv32e plat=npc …` + `count=… next=…`（v0.4 后的口径；v1 当时是 `magic/version=1/entry_size=192/nents=1024/kind_mask=0x9(I|E)` 的二进制头，信息量等价；**v0.5 起是第 3 行列名**）。
   - dummy 一条 I 行实例：`I 0000000001 0000000001 8000000c 038000ef ; ra<=0x80000010`（`body` 空 = 当前 capstone `dlopen` 库里助记符为空，见下条）。
   - 回绕：mersenne 跑完 `count=25370`、`next=794`（= 25370 mod 1024），覆盖最旧的语义正确。
   - 崩溃安全（§4.2 的验证）：`SIGSTOP` 一个仍在跑的进程时，**磁盘上已有 `count=258` 条**；`SIGKILL(-9)` 之后读到 `count=259` 且内容完整 —— 没有任何 flush/atexit/信号钩子参与。

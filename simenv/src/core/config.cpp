@@ -168,6 +168,17 @@ void RunConfig::positional(const char *arg) {
             if (trace_cfg.wave_keep <= 0) {
                 bad("WAVE_KEEP= must be >= 1");
             }
+        } else if (key == "PERF_JSON") {
+            perf_cfg.json = to_bool01(val, "PERF_JSON=");
+        } else if (key == "PERF_DETAIL") {
+            perf_cfg.detail = to_int(val, "PERF_DETAIL=");
+            if (perf_cfg.detail < 0 || perf_cfg.detail > 2) {
+                bad("PERF_DETAIL= must be 0, 1 or 2");
+            }
+        } else if (key == "PERF_SNAP") {
+            perf_cfg.snap = to_uint64(val, "PERF_SNAP=");
+        } else if (key == "PERF_CHECK_EXIT") {
+            perf_cfg.check_exit = to_bool01(val, "PERF_CHECK_EXIT=");
         } else {
             bad("unknown simulator parameter '" + std::string(arg) + "'");
         }
@@ -214,6 +225,11 @@ void RunConfig::usage() const {
     printf("\tTRACE_DUMP=0|1          dump the ring on normal exit (default 0)\n");
     printf("\tWAVE_SLICE=<cycles>     roll the FST into <file>_catNNNN.fst every N cycles (0 = off)\n");
     printf("\tWAVE_KEEP=<k>           keep only the last k FST slices (default 4)\n");
+    printf("\tPERF_DETAIL=0|1|2       perf report detail: totals / per module / per counter (default 1)\n");
+    printf("\tPERF_JSON=0|1           also dump the perf snapshot as JSON (default 0)\n");
+    printf("\tPERF_SNAP=<cycles>      perf ROI snapshot every N cycles, 0 = only at the end (default 0)\n");
+    printf("\tPERF_CHECK_EXIT=0|1     exit non-zero when a perf identity check fails (default 0)\n");
+
     printf("\t+xxx=yyy                passed through to the RTL ($value$plusargs)\n");
     printf("\n");
 }

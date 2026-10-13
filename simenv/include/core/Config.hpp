@@ -24,8 +24,15 @@ struct TraceConfig {
     optional<uint32_t>    addr_lo, addr_hi;// TRACE_ADDR=<lo>-<hi>（只作用于 M/D 行）
     bool                       to_stdout = false;  // TRACE_STDOUT=1：逐条回显到 stdout（默认 0 = 只落盘）
     bool                       dump      = false;  // TRACE_DUMP=1：正常结束 dump 环
-    uint64_t                   wave_slice = 20000;     // WAVE_SLICE=<cycles>（单个波形切片文件周期数，0 = 单文件）
+    uint64_t                   wave_slice = 0;     // WAVE_SLICE=<cycles>（单个波形切片文件周期数，0 = 单文件）
     int                        wave_keep  = 4;     // WAVE_KEEP=<k>：只留最近 k 片
+};
+
+struct PerfConfig {
+    bool     json       = false;   // PERF_JSON=1：额外落盘 JSON（<PERF_FILE>.json / stdout）
+    int      detail     = 1;       // PERF_DETAIL=0|1|2：总览 / 分模块 / 逐计数器
+    uint64_t snap       = 0;       // PERF_SNAP=<cycles>：ROI 快照间隔（0 = 只在结束时采一次）
+    bool     check_exit = false;   // PERF_CHECK_EXIT=1：恒等式校验失败 → 非 0 退出
 };
 
 class RunConfig {
@@ -43,6 +50,7 @@ private:
     uint64_t stall_max_ = kDefaultStallCycles;
     bool batch_ = false;
     TraceConfig trace_cfg;
+    PerfConfig perf_cfg;
     optional<string> log_file_;
     optional<string> diff_so_;
     optional<string> elf_file_;
@@ -62,6 +70,10 @@ public:
 
     // --- Trace / WaveTrace 运行期参数（T3；语义见 TraceConfig 的注释）---
     const TraceConfig &m_trace_cfg() const { return trace_cfg; }
+
+    // --- 性能报告的运行期参数（P1；语义见 PerfConfig 的注释）---
+    // 归属：这些开关只影响"打多少"，不影响"采什么"（采集在 RTL，见 docs/Perf_design.md §3.3）
+    const PerfConfig &perf() const { return perf_cfg; }
 
     // --- 监视器选项（未给出 = nullopt）---
     bool batch() const { return batch_; }

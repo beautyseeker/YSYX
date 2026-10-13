@@ -114,7 +114,7 @@ void init_monitor(int argc, char *argv[]) {
 
   /* 镜像装好后再复位，保证复位后第一拍就能取到真实指令 */
   sim.reset();
-  sim.init_DUT_state();
+  sim.init_dut_state();
 
   /* Initialize differential testing. */
   init_difftest(cfg.diff_so().value_or(std::string()), img_size, cfg.difftest_port());

@@ -5,6 +5,7 @@
 // 目的：让引擎（core/）**看不见** Verilator 顶层类型与平台层次路径。
 // =============================================================================
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include "common.h"  // word_t / vaddr_t
@@ -32,7 +33,7 @@ struct ResetPins {
     uint8_t uart_rx  = 1;  // 空闲态为高
 };
 
-// DUT 抽象：引擎只依赖这个接口（8 个方法，README §3.2 要求 ≤10）。
+// DUT 抽象：引擎只依赖这个接口
 // 一份二进制只跑一个 (ISA, 平台) 组合，运行期多态买不到收益；虚接口的价值在契约清晰，
 // 所以只放"事实来源"（DUT 信号 / 镜像 / 时钟推进），不放"流程"（execute/看门狗/统计留在 core）。
 class IDut {
@@ -56,6 +57,10 @@ public:
     // ---- 镜像装载 ----
     // 返回装入字节数（对应平台层的 platform_load_img：npc 装 pmem，SoC 装 flash）
     virtual long load_image(const std::string &path) = 0;
+
+    // ---- 性能计数器（采集）----
+    virtual size_t perf_count() const = 0;              // = perf_flat 元素个数
+    virtual void   read_perf(uint64_t *out) const = 0;  // out 至少 perf_count() 个
 
     // ---- 生命周期 ----
     virtual void final() = 0;                    // RTL $final（性能报告；进程内一次）
