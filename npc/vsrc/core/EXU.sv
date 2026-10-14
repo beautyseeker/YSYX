@@ -6,7 +6,7 @@ module EXU #(parameter DATA_WIDTH = 32)
 
     input logic [DATA_WIDTH-1:0] alu_a,
     input logic [DATA_WIDTH-1:0] alu_b,
-    input alu_op_t ALU_op,
+    input defs_pkg::alu_op_t ALU_op,   // 包限定名: yosys 不认 $unit 作用域的 import（见 fmax/README.md）
 
     output logic alu_zero,
     output logic [DATA_WIDTH-1:0] ALU_result
@@ -28,12 +28,14 @@ module EXU #(parameter DATA_WIDTH = 32)
             ALU_COPY_B: ALU_result = alu_b;
             default:    ALU_result = 'x;
         endcase
+        `ifdef VERILATOR   // yosys 不支持 inside 运算符, 仿真期检查只留给 Verilator
         assert (
             ALU_op inside {
                 ALU_ADD, ALU_SUB, ALU_SLL, ALU_SLT, ALU_SLTU,
                 ALU_XOR, ALU_SRL, ALU_SRA, ALU_OR, ALU_AND, ALU_COPY_B
             }
         ) else $error("ALU_op invalid: %0d at time %t", ALU_op, $time);
+        `endif
     end
     
     assign alu_zero = (ALU_result == 0);

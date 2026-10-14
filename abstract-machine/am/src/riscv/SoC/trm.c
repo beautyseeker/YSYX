@@ -76,7 +76,6 @@ SSBL void _sram_loader(void) {
   gpio_init();
   uart_init();
   putstr("UART OK!\n");
-  dram_test();
   putstr("text memcpy...\n");
   loader_memcpy(_text_start, _text_lma, (size_t)(_etext - _text_start));
   putstr("data memcpy...\n");
@@ -105,9 +104,7 @@ static void print_vendor_info() {
 
 /* 链接到 PSRAM；由 _sram_loader 装入 .text/.data 之后进入 */
 void _trm_init() {
-  for (char *p = _bss; p < _ebss; p++) {
-    *p = 0;
-  }
+  memset(&_bss, 0, (size_t)(_ebss - _bss));
   print_vendor_info();
   int ret = main(mainargs);
   halt(ret);
