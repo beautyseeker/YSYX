@@ -1,5 +1,5 @@
 // =============================================================================
-// dtrace.cpp —— D 行（设备访问）记录（T3，格式见 docs/Trace_design.md §3.2）
+// dtrace.cpp —— D 行（设备访问）记录（T3，格式见 docs/Trace_guide.md §2.2）
 // =============================================================================
 #include "monitor.h"
 #include "core/DeviceMap.hpp"
@@ -22,7 +22,7 @@ void dtrace_mmio_write(uint32_t addr, uint32_t data, uint32_t wmask) {
     const uint64_t inst_nr = stat.inst_nr + 1;   // 与 M 行同口径：事件先于该指令退休
 
     if (!tr.wanted_mem(TRACE_D, stat.cycle_nr, inst_nr, pc, addr)) {
-        return;   // 门控 + 过滤在格式化之前（§3.4）
+        return;   // 门控 + 过滤在格式化之前（Trace_guide.md §4）
     }
 
     const DeviceRegion *dev = device_lookup(addr);
@@ -42,7 +42,7 @@ void dtrace_mmio_write(uint32_t addr, uint32_t data, uint32_t wmask) {
     const int len = __builtin_popcount((mask & 0x1u) | ((mask >> 8) & 0x2u) |
                                        ((mask >> 16) & 0x4u) | ((mask >> 24) & 0x8u));
 
-    // 人类可读解码（§3.2：只给最常用的设备加，不做通用寄存器解码）
+    // 人类可读解码（Trace_guide.md §2.2：只给最常用的设备加，不做通用寄存器解码）
     char byte_txt[16];
     byte_txt[0] = '\0';
     if (dev != nullptr && dev->ascii) {

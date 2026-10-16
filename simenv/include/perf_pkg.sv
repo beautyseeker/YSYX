@@ -34,7 +34,7 @@ package perf_pkg;
         else if (addr inside {[32'h3000_0000 : 32'h3fff_ffff]}) return RG_FLASH;
         else if (addr inside {[32'h8000_0000 : 32'h803f_ffff]}) return RG_PSRAM;
         else if (addr inside {[32'ha000_0000 : 32'ha7ff_ffff]}) return RG_SDRAM;
-        else if (addr inside {[32'h1000_0048 : 32'h1000_004f]}) return RG_CLINT;
+        else if (addr inside {[32'h0200_0000 : 32'h1000_004f]}) return RG_CLINT;
         else if (addr inside {[32'h1000_0000 : 32'h1001_1fff],
                               [32'h2100_0000 : 32'h211f_ffff]}) return RG_MMIO;
         else return RG_OTHER;
@@ -48,7 +48,7 @@ package perf_pkg;
 
     function automatic perf_region_e perf_region(input logic [31:0] addr);
         if      (addr inside {[32'h8000_0000 : 32'h87ff_ffff]}) return RG_PMEM;
-        else if (addr inside {[32'h1000_0048 : 32'h1000_004f]}) return RG_CLINT;
+        else if (addr inside {[32'h0200_0000 : 32'h1000_004f]}) return RG_CLINT;
         else if (addr inside {[32'h1000_0000 : 32'h1000_0004]}) return RG_UART;
         else return RG_OTHER;
     endfunction

@@ -1,5 +1,5 @@
 // =============================================================================
-// itrace.cpp —— ITRACE 观察者（T1：接统一 trace 环，见 docs/Trace_design.md §10.1）
+// itrace.cpp —— ITRACE 观察者（T1：接统一 trace 环，见 docs/refactor-history.md §9）
 
 // =============================================================================
 #include "core/Observer.hpp"

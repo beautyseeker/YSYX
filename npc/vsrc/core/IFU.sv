@@ -36,16 +36,15 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
         next = current;
         unique case (current)
             IDLE: begin
-                if (bus.ARvalid && bus.ARready)
+                if (bus.ARvalid && bus.ARready)  // 发起取指请求
                     next = WAIT_RD;
             end
             WAIT_RD: begin
-                // 响应一到就成交，释放共享总线；指令进寄存器
-                if (bus.Rvalid && bus.Rready)
+                if (bus.Rvalid && bus.Rready)  // 取指响应到达，锁存指令
                     next = HOLD;
             end
             HOLD: begin
-                if (idu_ready)
+                if (idu_ready)  // 指令被下游消化，释放总线
                     next = IDLE;
             end
             default: next = IDLE;
@@ -71,6 +70,7 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
     assign bus.ARburst = 2'b01;
     assign bus.Rready  = current == WAIT_RD;
 
+    // IFU取指模块只读不涉及任何写通道信号
     assign bus.AWaddr  = '0;
     assign bus.AWvalid = 1'b0;
     assign bus.AWid    = '0;

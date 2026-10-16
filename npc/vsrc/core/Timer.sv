@@ -1,11 +1,13 @@
+`ifndef SYNTHESIS   // DPI-C 只存在于仿真进程, 综合期剥离（见 yosys-sta/fmax/README.md）
 import "DPI-C" function void difftest_skip_ref();
+`endif
 
 module Timer #(parameter XLEN = 32) (
     input logic clk,
     input logic rst_n,
     AXI4.Slave bus
 );
-    localparam MTIME_BASE = 32'h1000_0048;
+    localparam MTIME_BASE = 32'h0200_0000;
     enum logic [1:0] {RD_IDLE, RD_RESP} current, next;
     logic [63:0] mtime;
     logic [3:0]  arid_r;
@@ -50,8 +52,10 @@ module Timer #(parameter XLEN = 32) (
 
     always_ff @(posedge clk) begin
         if (current == RD_IDLE && bus.ARvalid && bus.ARready) begin
-            // mtime 是周期计数，参考模型同一地址返回的是主机时间
+            // mtime 是周期计数，参考模型同一地址返回的是主机时间 → 只对 difftest 有意义
+`ifndef SYNTHESIS
             difftest_skip_ref();
+`endif
             if (bus.ARaddr == MTIME_BASE)
                 bus.Rdata <= mtime[31:0];
             else if (bus.ARaddr == MTIME_BASE + 4)

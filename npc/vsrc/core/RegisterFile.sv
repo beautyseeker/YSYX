@@ -1,4 +1,5 @@
-module RegisterFile #(REG_COUNT = 32, DATA_WIDTH = 32)
+// REG_ADDR_WIDTH 必须在参数列表里声明：端口用了它，SV 参数前向引用 yosys 内建前端读不进
+module RegisterFile #(REG_COUNT = 32, DATA_WIDTH = 32, REG_ADDR_WIDTH = $clog2(REG_COUNT))
 (
     input logic                         clk,
     input logic                         rst_n,
@@ -9,16 +10,16 @@ module RegisterFile #(REG_COUNT = 32, DATA_WIDTH = 32)
     input logic                       reg_write_en,
 
     output logic [DATA_WIDTH-1:0] rs1_data,
-    output logic [DATA_WIDTH-1:0] rs2_data,
-    output logic [DATA_WIDTH-1:0] gpr [REG_COUNT-1:0] // 输出整个寄存器文件状态，便于调试
+    output logic [DATA_WIDTH-1:0] rs2_data
 );
-    parameter REG_ADDR_WIDTH = $clog2(REG_COUNT);
+
+    logic [DATA_WIDTH-1:0] gpr [REG_COUNT-1:0]/* verilator public_flat_rd */; 
     // Read operation (combinational)
     assign rs1_data = (rs1_addr == 0) ? 0 : gpr[rs1_addr]; // x0 is always zero
     assign rs2_data = (rs2_addr == 0) ? 0 : gpr[rs2_addr]; // x0 is always zero
 
     // Write operation (synchronous)
-    always_ff @(posedge clk or negedge rst_n) begin
+    always_ff @(posedge clk) begin
         if (!rst_n) begin
             integer i;
             for (i = 0; i < REG_COUNT; i++) begin

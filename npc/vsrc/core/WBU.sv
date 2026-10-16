@@ -13,7 +13,7 @@ module WBU #(parameter XLEN = 32, ADDR_WIDTH = 18)
     input logic [XLEN-1:0] instruction,
     input logic [XLEN-1:0] CSR_data,
     // 来自IDU的控制信号和目的寄存器地址
-    input Ctrl_sig_t ctrl_sig,
+    input defs_pkg::Ctrl_sig_t ctrl_sig,   // 端口类型必须全限定, 见 yosys-sta/fmax/README.md §前提3
 
     // 输出到寄存器堆的写回数据和写使能
     output logic [XLEN-1:0] WB_data,
@@ -33,8 +33,11 @@ module WBU #(parameter XLEN = 32, ADDR_WIDTH = 18)
             CSR: WB_data = CSR_data;
             default: WB_data = 'x; // 不应该发生
         endcase
+        // yosys 不支持 inside 与立即断言, 仿真期检查只留给 Verilator（同 EXU.sv）
+`ifdef VERILATOR
         assert (ctrl_sig.WB_sel inside {ALU_RES, MEM_LOAD, PC_INC, CSR})
         else $error("Invalid WB_sel: %0d at time %t", ctrl_sig.WB_sel, $time);
+`endif
     end
 
     always_comb begin : branch_decision  // 条件分支跳转标志

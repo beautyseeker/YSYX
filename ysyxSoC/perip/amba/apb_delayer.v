@@ -24,9 +24,9 @@ module apb_delayer(
   input         out_pslverr
 );
 
-
-  localparam SCALE = 128; // 延迟计数器缩放系数，用于减少RATIO小数部分的精度损失
-  localparam STEP = 384;  // STEP = RATIO * SCALE, 硬编码暂定RATIO=3, SCALE=128
+  localparam RATIO = 3; // 主频与APB外设频率的比值，假设外设100MHz,主频是300MHz,硬编码暂定为3
+  localparam SCALE = 128; // delay_cnt的缩放系数，用于减少RATIO小数部分的精度损失
+  localparam STEP = RATIO * SCALE;  // acc计数步长
   localparam IDLE = 2'b00, WAIT_READY = 2'b01, DELAY = 2'b10;
   reg [1:0] state, next;
   reg [31:0] in_prdata_r, delay_cnt, acc;
@@ -62,7 +62,7 @@ module apb_delayer(
           in_prdata_r <= out_prdata;
           in_pslverr_r <= out_pslverr;
           acc <= 0;
-          delay_cnt <= (acc + STEP) / SCALE;
+          delay_cnt <= (acc + STEP) / SCALE; // SCALE必须设置为2的幂次方避免除法。
         end
         else begin
           acc <= acc + STEP;

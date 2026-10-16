@@ -3,7 +3,7 @@
 > **状态**：v0.2（2026-10-05）**P0 / P1 / P2（P2.1+P2.2）已落地**，验收证据见 §11 三节"完成记录"。
 > P2.3（绘图脚本）、P2.4（引擎/RTL 口径归一）**未做**，理由记在 §11 P2 记录里。
 > 本文只定义**接口与数据结构**；落地过程中的订正/偏差都标了「**P0/P1/P2 订正**」，逐条可查。
-> 相关文档：[DESIGN.md](DESIGN.md)（分层与红线）、[Trace_design.md](Trace_design.md)（`Tracer` 范式，本设计照搬）、
+> 相关文档：[DESIGN.md](DESIGN.md)（分层与红线）、[Trace_guide.md](Trace_guide.md)（`Tracer` 范式，本设计照搬）、
 > [refactor-history.md](refactor-history.md) §8（对拍纪律与归一化规则）、[DIFFTEST.md](DIFFTEST.md)。
 
 性能统计的目标不是"指标越多越好"，而是**能回答"这段程序慢在哪、下一步该改哪"**：
@@ -225,7 +225,7 @@ endpackage
 
 - **不用 packed struct**：packed struct **不能含 unpacked array**（区域是数组），而边界最终要的
   正是一个可整块拷贝的数值数组；`logic [63:0] x [N]`（unpacked）已被现有 `gpr[]` 证明可被
-  `public_flat_rd` + `DUT_CPU_SIG(...).size()` 读取。
+  `public_flat_rd` + `DUT_TOP_SIG(...).size()` 读取。
 - **`TOP_LIVE_IFU_VALID` / `TOP_LIVE_IFU_RREADY`**：现有两条校验
   （`IFU fetch == fire + inst in HOLD`、`IFU AR hs == fetch + fetch in flight`，见
   `ysyx_26020061.sv:424,426`）用的是**报告时刻的活信号** `ifu_valid` / `ifu_bus.Rready`。
@@ -342,9 +342,9 @@ class IDut {
 两个适配器（`src/platform/{npc,SoC}.cpp`）各自实现，写法与既有 `gpr[]` 完全同构：
 
 ```cpp
-size_t DutNpc::perf_count() const { return DUT_CPU_SIG(top_->rootp, perf_flat).size(); }
+size_t DutNpc::perf_count() const { return DUT_TOP_SIG(top_->rootp, perf_flat).size(); }
 void   DutNpc::read_perf(uint64_t *out) const {
-    auto &a = DUT_CPU_SIG(top_->rootp, perf_flat);
+    auto &a = DUT_TOP_SIG(top_->rootp, perf_flat);
     for (size_t i = 0; i < a.size(); ++i) out[i] = static_cast<uint64_t>(a[i]);
 }
 ```
@@ -852,5 +852,5 @@ JSON 能被 `python3 -m json.tool` 解析；`PERF_DETAIL=0` 能在 10 行内给�
 | **P0 实测⑤**：**`VERILATOR` 这把锁不能删**。只留 `PERF` 时，perf 段在 RTL 里"无条件存在"（顶层聚合甚至连 `PERF` 都没加）；综合/上板流程若误 `-DPERF`，会真的例化 ~69 个 64 位计数器（顶层 31 字里 2 条是活信号）。双锁恢复后：无 `PERF`/非 Verilator 时**连 package、端口、聚合都不存在** | 用户评审指出；`grep -n ifdef/endif` 逐文件配平 + 三处 make 0 warning |
 | **P0 实测⑥**：双锁恢复后的回归 —— npc/SoC/`PERF=0` 三处 `make` 均 0 warning；黄金样本仍 **48 行/2579 B 逐字节一致**；SoC 12 条校验全 PASS；`PERF=0` 无报告、无 `.perf`、GOOD trap | 2026-10-05 修订后实测 |
 | `IDut` 现有 8 方法（上限 10） | `simenv/include/core/IDut.hpp:38-64` |
-| `gpr[]` 用 `DUT_CPU_SIG(...)[i]` 读 unpacked array | `src/platform/npc.cpp:47` |
+| `gpr[]` 用 `DUT_TOP_SIG(...)[i]` 读 unpacked array | `src/platform/npc.cpp:47` |
 

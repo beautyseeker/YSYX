@@ -1,5 +1,5 @@
 // =============================================================================
-// devicemap.cpp —— 设备/存储地址表（T3，设计见 docs/Trace_design.md §6）
+// devicemap.cpp —— 设备/存储地址表（T3，设计见 docs/Trace_guide.md §5）
 // =============================================================================
 #include "core/DeviceMap.hpp"
 
@@ -9,11 +9,17 @@ namespace {
 
 const DeviceRegion kDevices[] = {
     // name,    base,        size,          kind,       ascii
+    {  "clint", 0x02000000u, 0x00010000u,   DEV_MMIO,   false },
     {  "uart",  0x10000000u, 0x00000008u,   DEV_MMIO,   true  },
-    {  "clint", 0x10000048u, 0x00001000u,   DEV_MMIO,   false },
+    {  "spi",   0x10001000u, 0x00000008u,   DEV_MMIO,   false },
+    {  "gpio",  0x10002000u, 0x00000010u,   DEV_MMIO,   false },
+    {  "ps2",   0x10011000u, 0x00000010u,   DEV_MMIO,   false },
     {  "mrom",  0x20000000u, 0x00001000u,   DEV_ROM,    false },
+    {  "vga",   0x21000000u, 0x00200000u,   DEV_MMIO,   false },
     {  "flash", 0x30000000u, 0x10000000u,   DEV_ROM,    false },
-    {  "pmem",  0x80000000u, 0x08000000u,   DEV_RAM,    false },
+    {  "sram",  0x0f000000u, 0x00002000u,   DEV_RAM,    false },
+    {  "psram", 0x80000000u, 0x00400000u,   DEV_RAM,    false },
+    {  "sdram", 0xa0000000u, 0x08000000u,   DEV_RAM,    false },
 };
 constexpr int kDeviceCount = (int)(sizeof(kDevices) / sizeof(kDevices[0]));
 

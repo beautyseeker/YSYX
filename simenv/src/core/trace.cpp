@@ -1,5 +1,5 @@
 // =============================================================================
-// trace.cpp —— 统一 trace 基础设施的实现（T1，设计见 docs/Trace_design.md §4）
+// trace.cpp —— 统一 trace 基础设施的实现（T1，设计见 docs/Trace_guide.md §3）
 // -----------------------------------------------------------------------------
 // 环本体就活在 mmap 出来的文件里：进程被 SIGSEGV / abort() / kill 杀掉时，内核对
 // 脏页照常回写，所以"崩溃前最后 N 条"**不需要任何 atexit / 信号钩子**就能留在磁盘上
@@ -94,7 +94,7 @@ void str_lower(char *s) {
     }
 }
 
-// §4.3：<prog> = 镜像名去目录、去扩展名，**并去掉结尾的 `-<isa>-<platform>`**
+// Trace_guide.md §3.3：<prog> = 镜像名去目录、去扩展名，**并去掉结尾的 `-<isa>-<platform>`**
 // （不然会得到 riscv32e-npc-dummy-riscv32e-npc.trace）；无镜像时用 builtin。
 void derive_prog(const char *img_name, char *out, size_t cap) {
     if (img_name == nullptr || img_name[0] == '\0') {
@@ -294,7 +294,7 @@ TraceEntry *Tracer::entry(uint64_t idx) const {
 
 void Tracer::close() {
     if (map_ != nullptr) {
-        munmap(map_, map_size_);  // 不需要 msync：正常退出内核也会回写（§4.2）
+        munmap(map_, map_size_);  // 不需要 msync：正常退出内核也会回写（Trace_guide.md §3.1）
         map_ = nullptr;
     }
     if (fd_ >= 0) {
@@ -303,14 +303,11 @@ void Tracer::close() {
     }
 }
 
-// §4.3 的路径优先级：TRACE_FILE= 参数 > TRACE_FILE 环境变量 > SIM_BIN_DIR（Makefile 注入的
-// $(BUILD_DIR)）> /proc/self/exe 求目录兜底。文件名 = <isa>-<platform>-<prog>.trace。
 void Tracer::build_path() {
     const char *prog = (prog_[0] != '\0') ? prog_ : "builtin";
     if (file_override_[0] == '\0') {
         const char *env_file = getenv("TRACE_FILE");
         if (env_file != nullptr && env_file[0] != '\0') {
-            // T1 起就有的环境变量写法（脚本/一次性实验方便）；T3 起 KEY=value 也收
             snprintf(path_, sizeof(path_), "%s", env_file);
             return;
         }
@@ -343,7 +340,7 @@ void Tracer::build_path() {
     snprintf(path_, sizeof(path_), "%s/%s-%s-%s.trace", dir, str(ISA), plat, prog);
 }
 
-// 首次 record 才建文件（§4.2）：一个 kind 都没开 → 谁也不 record → 没有文件。
+// 首次 record 才建文件（Trace_guide.md §3.1）：一个 kind 都没开 → 谁也不 record → 没有文件。
 bool Tracer::open() {
     if (map_ != nullptr) {
         return true;
@@ -383,8 +380,6 @@ bool Tracer::open() {
     }
     map_ = p;
 
-    // header 每次 run 重写：文件里只有本次 run 的记录（环的容量固定，重跑覆盖上一次的内容）。
-    // 它也是**纯文本**（注释行 + 计数行 + 列名行），所以整份文件从头到尾都能 cat/grep/编辑器打开。
     TraceFileHeader *h = hdr();
     char isa_s[16], plat_s[16], prog_s[64], bt_s[32], args_s[64], kinds_s[8];
     snprintf(isa_s, sizeof(isa_s), "%s", str(ISA));
@@ -410,15 +405,11 @@ bool Tracer::open() {
     memset(head + hn, ' ', (size_t)kTraceHeaderText - 1 - (size_t)hn);  // 盖掉 snprintf 的 NUL
     head[kTraceHeaderText - 1] = '\n';
 
-    // ② 计数行：定宽十进制（机器可读 + 人可读），最后写 → §4.1 的顺序保证。
+    // ② 计数行：定宽十进制（机器可读 + 人可读），最后写 → Trace_guide.md §3.1 的顺序保证。
     set_stats(h, 0, 0);
 
-    // ③ 列名行：与记录行的列逐字符对齐（§3.1），紧跟计数行、在首条记录之前 —— `head -3`
-    //    就能看出每一列是什么；它自身是注释（'#' 在 kind 列），不影响 `grep -c '^I '` 之类的脚本。
     format_cols_line(h->cols, sizeof(h->cols));
 
-    // ④ entry 区：每个槽预置成"空行"（191 空格 + '\n'）。这样**文件里一个 NUL 都没有**
-    //    （否则 grep 会把文件判成 binary、编辑器里未用到的尾巴会显示成一片乱码）。
     for (size_t i = 0; i < nents; ++i) {
         TraceEntry *e = entry(i);
         memset(e->line, ' ', kTraceLineWidth);
@@ -428,9 +419,6 @@ bool Tracer::open() {
     return true;
 }
 
-// 计数行：两条数字都是定宽 20 位十进制（长度恒定 → 覆盖写不会"越写越短"）。
-// 行的 '\n' 钉在字段最后一字节、其余补空格：既是纯文本（无 NUL），又保证下一个
-// "视觉行"正好从 entry[0] 开始（否则该行的尾部空格会把首条记录顶出 11 个空格）。
 void Tracer::set_stats(TraceFileHeader *h, uint64_t count, uint64_t next) {
     char buf[kTraceHeaderStats];
     snprintf(buf, sizeof(buf) - 1, "count=%020" PRIu64 " next=%020" PRIu64, count, next);
@@ -442,7 +430,7 @@ void Tracer::set_stats(TraceFileHeader *h, uint64_t count, uint64_t next) {
 
 void Tracer::record(const Record &r) {
     if (!wanted_full(r)) {
-        // 门控 + 过滤都在这里兜底（调用方一般已按 wanted()/wanted_mem() 提前跳过格式化，§3.4）
+        // 门控 + 过滤都在这里兜底（调用方一般已按 wanted()/wanted_mem() 提前跳过格式化，Trace_guide.md §4）
         return;
     }
     if (r.text == nullptr) {
@@ -454,8 +442,6 @@ void Tracer::record(const Record &r) {
 
     TraceEntry *e = entry(count_ % (uint64_t)TRACE_RING);
 
-    // 拼成"定宽文本行"再一次性拷进槽：超长在尾部标 '~'（§3.1），余下补空格、末尾 '\n'。
-    // 任何时刻槽里都是一行完整文本 —— 撕裂最多让这一行内容旧/混，不会出现"半个条目"。
     char line[kTraceEntrySize];
     size_t n = 0;
     while (n < kTraceTextMax && r.text[n] != '\0') {
@@ -473,7 +459,7 @@ void Tracer::record(const Record &r) {
     line[kTraceLineWidth] = '\n';
     memcpy(e->line, line, sizeof(line));
 
-    // 顺序保证（§4.1）：**先写 entry、再更新计数行**。崩溃最多丢"正在写的那一条"。
+    // 顺序保证（Trace_guide.md §3.1）：**先写 entry、再更新计数行**。崩溃最多丢"正在写的那一条"。
     count_ += 1;
     set_stats(hdr(), count_, count_ % (uint64_t)TRACE_RING);
 
@@ -497,7 +483,7 @@ void trace_event(Simlator *cpu, uint32_t pc, uint32_t inst, const char *fmt, ...
     Tracer &tr = cpu->get_tracer();
     const CPU_Statistic &stat = cpu->get_statistic();
     if (!tr.wanted(TRACE_E, stat.cycle_nr, stat.inst_nr, pc)) {
-        return;  // 门控 + 过滤在格式化之前（§3.4）
+        return;  // 门控 + 过滤在格式化之前（Trace_guide.md §4）
     }
 
     char body[112];
@@ -513,7 +499,7 @@ void trace_event(Simlator *cpu, uint32_t pc, uint32_t inst, const char *fmt, ...
     Tracer::Record rcd;
     rcd.kind = TRACE_E;
     rcd.cycle = stat.cycle_nr;
-    rcd.inst_nr = stat.inst_nr;   // 事件发生在"当前已退休条数"的口径上（§3.1）
+    rcd.inst_nr = stat.inst_nr;   // 事件发生在"当前已退休条数"的口径上（Trace_guide.md §2.3）
     rcd.pc = pc;
     rcd.inst = inst;
     rcd.text = text;

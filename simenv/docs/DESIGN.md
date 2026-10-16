@@ -28,7 +28,7 @@
 
 | # | 症状 | 根因 |
 |---|---|---|
-| 1 | 引擎看得见平台信号：`Simlator.hpp` 里写死 `DUT_CPU_SIG(top->rootp, PC_current)` 这类 Verilator 层次化路径 | 没有 DUT 边界 |
+| 1 | 引擎看得见平台信号：`Simlator.hpp` 里写死 `DUT_TOP_SIG(top->rootp, PC_current)` 这类 Verilator 层次化路径 | 没有 DUT 边界 |
 | 2 | 主循环堆特性 `#if`：`execute()` 里 difftest / 监视点 / ITRACE 各插一段，加功能就得改主循环 | 功能与引擎策略混在一起 |
 | 3 | 平台层反调引擎单例：`memory/pmem.cpp` 的 DPI 回调里直接 `Simlator::instance->set_state(...)`、`exit(-1)` | 平台 → 引擎的双向依赖 |
 | 4 | C 风格配置解析：`char*` + `strncmp` + `atoi`，**未知参数静默忽略**，且引擎与 monitor 各解析一份、口径不同 | 没有单一配置入口 |
@@ -46,7 +46,7 @@
 
 ```bash
 # ① Verilator 类型 / 层次化路径：只允许在平台适配器里出现
-grep -rn 'verilated\.h\|DUT_CPU_SIG' simenv/src simenv/include | grep -vE '//|\*/' \
+grep -rn 'verilated\.h\|DUT_TOP_SIG' simenv/src simenv/include | grep -vE '//|\*/' \
   | grep -v 'simenv/src/platform\|simenv/include/dut_top.h'        # 应为空
 # ② 引擎里的编译期功能开关：只允许 SIM_WAVE / SIM_PERF（生命周期）
 #    与 SIM_RVE（寄存器名表，ISA 参数）
@@ -306,7 +306,7 @@ const DutHooks &dut_hooks();                // 板级/内存层调用前必须�
 | 功能开关 | `SIM_WAVE` `SIM_PERF` `SIM_ITRACE` `SIM_MTRACE` `SIM_DTRACE` `SIM_FTRACE` `SIM_DIFFTEST` `SIM_WATCHPOINT` `SIM_EXPR_TEST` `SIM_RT_CHECK` | 默认值在本文件；`simenv/Makefile` 用 `-DSIM_XXX=$(开关)` 覆盖 |
 | 平台地址空间 | `SIM_MBASE` `SIM_MSIZE` `SIM_PC_RESET_OFFSET` | 由 `-DPLATFORM_NPC` / `-DPLATFORM_SOC` 选择（Makefile 的 `PLATFORM_CFLAGS`） |
 | ISA 参数 | `SIM_RVE`（1 = RV32E，16 个寄存器）`SIM_ISA64` | 当前固定 riscv32e |
-| Trace（T1–T4） | 编译期：`TRACE_RING`（环容量，默认 1024）`SIM_BIN_DIR`（产物目录 = `$(BUILD_DIR)`，trace 环文件默认落这里）；运行期：`TRACE_*` / `WAVE_*`（收在 `core/Config.hpp` 的 `TraceConfig` + `Tracer::configure()`） | `simenv/Makefile` 注入编译期项（`TRACE_RING=<n>` 会进 `BUILD_VARIANT`）；详见 [Trace_design.md](Trace_design.md) |
+| Trace（T1–T4） | 编译期：`TRACE_RING`（环容量，默认 1024）`SIM_BIN_DIR`（产物目录 = `$(BUILD_DIR)`，trace 环文件默认落这里）；运行期：`TRACE_*` / `WAVE_*`（收在 `core/Config.hpp` 的 `TraceConfig` + `Tracer::configure()`） | `simenv/Makefile` 注入编译期项（`TRACE_RING=<n>` 会进 `BUILD_VARIANT`）；详见 [Trace_guide.md](Trace_guide.md) |
 
 **约定**：每个开关显式定义 0/1，代码用 `#if SIM_XXX`（配 `-Wundef`）——不再有"未定义即关闭"的 `IFDEF()` 魔法（拼错的宏会静默失效，档案 §5.1(b) 有取证）。
 `simenv/Makefile` 把开关编进 `BUILD_DIR` 名字（`FEATURE_VARIANT`，如 `build/npc-itrace-wp/`），所以切换开关不会误用旧 `.o`。
@@ -341,18 +341,18 @@ const DutHooks &dut_hooks();                // 板级/内存层调用前必须�
 |---|---|---|
 | ★ `src/platform/npc.cpp`（159） | `TopNPC` 的 `IDut` 实现 + DPI 外壳 `npc_pmem_read/write` | 装镜像 = 直接 `fread` 到 `guest_to_host(RESET_VECTOR)`；RTL 的 RAM 与 sdb/difftest 共用同一份 pmem |
 | ★ `src/platform/SoC.cpp`（207） | `ysyxSoCFull` 的 `IDut` 实现 + `mrom[]/flash[]` + DPI `mrom_read/flash_read` + nvboard | 镜像装进 FLASH@`0x30000000`（由 bootloader 搬运），**不**写 `guest_to_host(RESET_VECTOR)`；复位时驱动 `gpio_in/ps2_*/uart_rx`；`tick()` 里 `nvboard_update()` |
-| `include/dut_top.h`（25） | `DutTop` 别名 + `DUT_CPU_SIG(rootp, sig)` 层次路径宏 | 顶层类型由 `-DTOP_NAME/-DTOP_HEADER` 注入；两个平台的层次路径不同，`#error` 兜住漏配 |
+| `include/dut_top.h`（25） | `DutTop` 别名 + `DUT_TOP_SIG(rootp, sig)` 层次路径宏 | 顶层类型由 `-DTOP_NAME/-DTOP_HEADER` 注入；两个平台的层次路径不同，`#error` 兜住漏配 |
 
 ### 4.4 每拍功能（观察者）与监视器
 
 | 文件 | 职责 | 关键点 / 坑 |
 |---|---|---|
 | `src/monitor/watchdog.cpp`（60） | 看门狗观察者：两条阈值（`STALL` / `CYCLES`），命中 → `print_watchdog_state` → `exit(-1)` | 挂 `on_cycle`（每拍）而非 `on_commit`；`on_reset()` 把 `idle_cycles` 归零 |
-| ★ `include/core/Trace.hpp`（154）+ `src/core/trace.cpp`（480） | **统一 trace 环（T1–T3，v0.4 起文件为纯文本）**：`TraceEntry`（192 B = 191 字符定宽行 + `'\n'`）/`TraceFileHeader`（256 B = 注释行 + 计数行，全是 ASCII）、`Tracer::record/dump/configure/wanted`、`TraceFilter`、`trace_event()`（E 行）、`trace_format_body()`、mmap 环形文件、命名与路径 | **一个环装所有 kind**（I/M/D/E 共用，见 [Trace_design.md](Trace_design.md)）；落盘文件是**纯 ASCII 定宽文本**（无二进制字段/无 NUL → 可直接 `grep`/编辑器查看，见 Trace_design §4.1 v0.4 订正）；首次 `record` 才建文件（全关时零副作用）；"编译进来的 kind 集合"在这里算，所以引擎里没有 `#if SIM_*TRACE`；崩溃时靠 mmap 由内核回写，**不需要任何退出钩子**；过滤判在格式化之前（§3.4） |
+| ★ `include/core/Trace.hpp`（154）+ `src/core/trace.cpp`（480） | **统一 trace 环（T1–T3，v0.4 起文件为纯文本）**：`TraceEntry`（192 B = 191 字符定宽行 + `'\n'`）/`TraceFileHeader`（448 B = 注释行 192 + 计数行 64 + 列名行 192，全是 ASCII）、`Tracer::record/dump/configure/wanted`、`TraceFilter`、`trace_event()`（E 行）、`trace_format_body()`、mmap 环形文件、命名与路径 | **一个环装所有 kind**（I/M/D/E 共用，见 [Trace_guide.md](Trace_guide.md) §2）；落盘文件是**纯 ASCII 定宽文本**（无二进制字段/无 NUL → 可直接 `grep`/编辑器查看，见 Trace_guide.md §3.1）；首次 `record` 才建文件（全关时零副作用）；"编译进来的 kind 集合"在这里算，所以引擎里没有 `#if SIM_*TRACE`；崩溃时靠 mmap 由内核回写，**不需要任何退出钩子**；过滤判在格式化之前（Trace_guide.md §4） |
 | `src/monitor/itrace.cpp`（119） | ITRACE 观察者：`on_init` 加载 capstone；`on_commit` 写 `npc_state->logbuf` + 往统一环记一条 `I` | `logbuf` 内容与逐条 stdout 回显都是**历史逐字节基线**（回显由 `Tracer::Record::echo` 在同一时间点原样打印，且 `logbuf` 的写入**无条件**、不受 TRACE_* 过滤影响）；环的 dump 归引擎的 `report_diagnostics()` |
 | `src/monitor/mtrace.cpp`（188） | **M 行（访存，T2）**：`mtrace_mem_read/write`（DPI 触发）、`mtrace_dbg_read/write`（`mode=DBG`，宿主调试读） | 触发点是事件不是每拍钩子 → 不走观察者表；`SIM_MTRACE=0` 时是空函数（调用点无需 `#if`）；"取指读"由平台判掉（npc: 读地址 == 当拍 PC）；`inst_nr = statistic.inst_nr + 1`（事件先于该指令退休） |
 | `src/monitor/dtrace.cpp`（94） | **D 行（设备，T3）**：`dtrace_mmio_write`（npc 的 UART 写口） | 设备名/基址查 `core/DeviceMap.hpp` 的表，不硬编码；UART 的 `wmask` 是**按字节展开**的 32 位掩码（UART.sv），与 `npc_pmem_write` 的 4 位 strobe 不同口径；SoC 设备在 RTL 内 → 待 T5 |
-| `include/core/DeviceMap.hpp`（38）+ `src/device/devicemap.cpp`（58） | **设备/存储地址表（T3）**：`device_lookup` / `device_index` / `dev_kind_name` | 表中区间互不重叠（clint 从 `mtime` 的 `0x10000048` 起算，见 Trace_design §6 的订正）；`Dev#<idx>` 是表行号（跨进程稳定） |
+| `include/core/DeviceMap.hpp`（38）+ `src/device/devicemap.cpp`（58） | **设备/存储地址表（T3）**：`device_lookup` / `device_index` / `dev_kind_name` | 表中区间互不重叠（clint 从 `mtime` 的 `0x02000000` 起算，见 [Trace_guide.md](Trace_guide.md) §5）；`Dev#<idx>` 是表行号（跨进程稳定） |
 | `src/utils/disasm.cpp`（90） | capstone 绑定：`trace_init_disasm` / `trace_disassemble`（T1 前是 `InstTracer` 的方法） | 任一 `SIM_*TRACE` 打开才产生符号（`SIM_TRACE_ANY`）；**幂等**初始化（M/D 构建里没有 ITRACE 观察者，第一次格式化时惰性加载）；`CS_ARCH_RISCV` + `CS_MODE_RISCV32` |
 | `src/cpu/dut.cpp`（217） | difftest 实现（`init_difftest` / `difftest_step` / `isa_difftest_checkregs`）**及**它的观察者；`SIM_DIFFTEST=0` 时退化成空实现 + 返回 `nullptr` 的工厂 | 全局 `cpu` 与观察者的成员 `cpu` 同名（注释里点明了遮蔽）；`update_DUT_state()` 在 `on_commit` 里先跑（`regcpy` 需要最新 `dut_data`） |
 | `src/monitor/sdb/watchpoint.cpp`（163） | 监视点池（32 个）+ `wp_scan_wp` + `WatchPointObserver` | 触发时 `set_state(STOP)` 并打印 `logbuf`（**上一条**退休指令的 ITRACE 记录）；`SIM_WATCHPOINT=0` 时只留 sdb 命令用的池管理 |
@@ -368,7 +368,7 @@ const DutHooks &dut_hooks();                // 板级/内存层调用前必须�
 |---|---|---|
 | `src/memory/pmem.cpp`（120） | 宿主侧 pmem（`malloc(SIM_MSIZE)`）+ `guest_to_host/host_to_guest` + `paddr_read/pmem_write` + DPI 钩子外壳 | `SIM_RT_CHECK=0` 时非法 `len` 静默返回 0（而不是 `assert`）；SoC 下 `paddr_read` 先看 MROM |
 | `src/memory/vmem.cpp`（19） | `vaddr_ifetch/vaddr_read/vaddr_write` | 当前无 MMU：vaddr 直通 paddr（换页表时改这里）；`vaddr_write` 只允许写 pmem |
-| `src/device/serial.cpp`（50） | MMIO：`0x1000_0000` 串口输出、`0x1000_0048` RTC；`get_uptime/get_time_internal` | RTC 低/高 32 位两次读要保持一致（`latched_time`）；`get_uptime` 是 `print_statistic` 的耗时来源 |
+| `src/device/serial.cpp`（50） | MMIO：`0x1000_0000` 串口输出、`0x0200_0000` RTC；`get_uptime/get_time_internal` | RTC 低/高 32 位两次读要保持一致（`latched_time`）；`get_uptime` 是 `print_statistic` 的耗时来源 |
 | ★ `include/common.h`（221） | 类型（`word_t/vaddr_t/paddr_t`、`FMT_*`）、`Log/Trace/Assert/panic/str`、`RESET_VECTOR`、ANSI 宏 | 曾经的 `#include <autoconf.h>` 已删除（I4）；`Assert` 里 `CONFIG_TARGET_AM` 分支也删了 |
 | `include/npc.h`（54） | `SIMLOG/SIMERROR/INSTLOG/MEMLOG/IOLOG` 日志宏、DPI 声明 | 日志宏按开关展开成 `((void)0)`（无副作用）；`ALWAYS_RUN`/`SIM_INFO` 是本地小开关 |
 | `include/isa.h`（29） | `NR_GPR`（`SIM_RVE` 决定 16/32）、`rv32_reg_name[]`、`DUT_data`（gpr + pc + csr）、`isa_*`、`cpu_exec` | `DUT_data` 是 difftest `regcpy` 的载荷结构（`packed`，`= 0xdeadbeef` 与 C ABI 对齐） |
@@ -404,7 +404,7 @@ const DutHooks &dut_hooks();                // 板级/内存层调用前必须�
    需要读引擎状态只用公开接口（`cpu.get_statistic()` / `cpu.get_npc_state()` / `cpu.get_config()`）。
 4. **`include/core/Observer.hpp`**：声明工厂（观察者全集集中可见，不新增小头文件）。
 5. **`src/core/observers.cpp`**：注册，并**想清楚插在哪个位置**——顺序就是每拍调用顺序，会改变对外可见输出（§6.2）。要读 ITRACE 的 `logbuf` 就得排在 ITRACE 之后；要"比 difftest 更早看到提交"就排前面。
-   > 若这个功能要**记 trace**（T1 起的路子）：别自己造环，`cpu.get_tracer().record(rec)` 写进统一环即可（`rec.kind` 取 `TRACE_*`；文本格式见 [Trace_design.md](Trace_design.md) §3）。引擎不参与，环的建文件/dump 都是 `Tracer` 的事。
+   > 若这个功能要**记 trace**（T1 起的路子）：别自己造环，`cpu.get_tracer().record(rec)` 写进统一环即可（`rec.kind` 取 `TRACE_*`；文本格式见 [Trace_guide.md](Trace_guide.md) §2）。引擎不参与，环的建文件/dump 都是 `Tracer` 的事。
 
 验证：`make -C npc ARCH=riscv32e-npc FTRACE=1 build/npc-ftrace/sim_TopNPC`（目录名随 variant 变），再跑一遍双平台 12 例对拍（默认开关下功能关闭，行为必须逐字节不变）。
 
@@ -413,7 +413,7 @@ const DutHooks &dut_hooks();                // 板级/内存层调用前必须�
 | 步骤 | 位置 | 内容 |
 |---|---|---|
 | 1 | `src/platform/<PLATFORM>.cpp` | 实现 `IDut` 的 8 个方法 + `dut_create` + 自己的 DPI `extern "C"` 外壳（抄 `npc.cpp` 骨架，`SoC.cpp` 是带外设/引脚的完整例子） |
-| 2 | `include/dut_top.h` | 加该平台的 `DUT_CPU_SIG(rootp, sig)` 层次路径分支（用 Verilator 生成的头确认路径） |
+| 2 | `include/dut_top.h` | 加该平台的 `DUT_TOP_SIG(rootp, sig)` 层次路径分支（用 Verilator 生成的头确认路径） |
 | 3 | `include/simconfig.h` | 加 `#elif defined(PLATFORM_X)` 的地址空间（`SIM_MBASE/SIM_MSIZE/SIM_PC_RESET_OFFSET`） |
 | 4 | `simenv/Makefile` | 加 `ARCH` 分支：`PLATFORM_VFLAGS`（define）、`PLATFORM_CFLAGS`（`-DPLATFORM_X`）、`TOP`/`MODULE`、`VSRCS_EXCLUDE`、`LDFLAGS` |
 

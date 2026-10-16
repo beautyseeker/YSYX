@@ -14,11 +14,16 @@ typedef TOP_NAME DutTop;
 // Verilator 把顶层模块名也编进层次，以 build/$(PLATFORM)/obj/.../V*___024root.h 为准
 #if defined(PLATFORM_SOC)
 // ysyxSoCFull.asic.cpu.cpu.*
-#define DUT_CPU_SIG(rootp, sig) \
+#define DUT_TOP_SIG(rootp, sig) \
     ((rootp)->ysyxSoCFull__DOT__asic__DOT__cpu__DOT__cpu__DOT__##sig)
+#define DUT_GPR(rootp) \
+    ((rootp)->ysyxSoCFull__DOT__asic__DOT__cpu__DOT__cpu__DOT__regfile__DOT__gpr)
+
 #elif defined(PLATFORM_NPC)
-#define DUT_CPU_SIG(rootp, sig) \
+#define DUT_TOP_SIG(rootp, sig) \
     ((rootp)->TopNPC__DOT__cpu__DOT__##sig)
+#define DUT_GPR(rootp) \
+    ((rootp)->TopNPC__DOT__cpu__DOT__regfile__DOT__gpr)
 #else
 #error "PLATFORM CFLAGS must be defined by Makefile"
 #endif

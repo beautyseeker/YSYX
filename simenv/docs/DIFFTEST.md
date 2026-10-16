@@ -366,7 +366,7 @@ clock_tick(1)            上升沿：提交 GPR、更新 PC
 | 目标 | 建议 |
 |---|---|
 | 让参考模型稳定跑完程序 | 参考库编成 **`CONFIG_DEVICE=n`**（连带 `CONFIG_HAS_VGA=n`）：既没有 `device_update()` 的段错误，也不会去查 x86 风格的串口地址。参考模型只该负责“取指—执行—算寄存器” |
-| 程序要访问 MMIO（UART / mtime） | 已在 DUT 侧调用 `difftest_skip_ref()`：`mmio_write(0x10000000)` 以及 `Timer.sv` 对 `0x10000048/4c` 的读。参考模型跳过这一次提交。其余设备窗口还没有挂钩 |
+| 程序要访问 MMIO（UART / mtime） | 已在 DUT 侧调用 `difftest_skip_ref()`：`mmio_write(0x10000000)` 以及 `Timer.sv` 对 `0x02000000/4c` 的读。参考模型跳过这一次提交。其余设备窗口还没有挂钩 |
 | 少噪声 | `CONFIG_RT_CHECK=y` 会让参考模型在脏寄存器号上 abort，而 DUT 侧并不做同样检查；`CONFIG_DIFFTEST_REF_NAME="none"` 建议改成参考库名字，日志里好认 |
 | 别影响 PA | `nemu/.config` 就是你跑 PA 的那份，动手前先备份/另存 |
 

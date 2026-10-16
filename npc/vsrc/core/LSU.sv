@@ -4,7 +4,9 @@ import defs_pkg::*;
 import perf_pkg::*;   // 双锁：PERF=统计开关；VERILATOR=只准在仿真里存在
 `endif
 `endif
+`ifndef SYNTHESIS   // DPI-C 只存在于仿真进程, 综合期剥离（见 yosys-sta/fmax/README.md）
 import "DPI-C" function void handle_mem_access_error(input int unsigned addr, input int unsigned mapped_addr);
+`endif
 
 module LSU #(parameter XLEN = 32)
 (
@@ -12,8 +14,8 @@ module LSU #(parameter XLEN = 32)
     input logic                  rst_n,
     input logic [XLEN-1:0]       addr,
     input logic [XLEN-1:0]       store_data,
-    input mem_size_e             mem_size,
-    input mem_sign_e             mem_sign,
+    input defs_pkg::mem_size_e   mem_size,   // 端口类型必须全限定, 见 yosys-sta/fmax/README.md §前提3
+    input defs_pkg::mem_sign_e   mem_sign,
     input logic                  mem_write_en,
     input logic                  mem_read_en,
     input logic                  ifu_valid,
@@ -38,7 +40,7 @@ module LSU #(parameter XLEN = 32)
     logic misaligned_access;
     assign byte_offset = addr[ALIGNED_WIDTH-1:0];
 
-    function automatic logic [2:0] axi_size(input mem_size_e sz);
+    function automatic logic [2:0] axi_size(input defs_pkg::mem_size_e sz);
         unique case (sz)
             MEM_BYTE: axi_size = 3'b000;
             MEM_HALF: axi_size = 3'b001;
@@ -46,7 +48,9 @@ module LSU #(parameter XLEN = 32)
         endcase
     endfunction
 
+    // 两个状态枚举都必须在首次引用前声明（yosys 内建前端不做前向引用）
     enum logic [1:0] {RD_IDLE, RD_WAIT_RESP} rd_cur, rd_next;
+    enum logic [1:0] {WR_IDLE, WR_WAIT_RESP} wr_cur, wr_next;
     logic aw_done, w_done;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -65,6 +69,7 @@ module LSU #(parameter XLEN = 32)
     end
 
     always_comb begin
+        rd_next = rd_cur;   // 显式保持：条件不满足时不推进, 也避免综合出锁存器
         case(rd_cur)
             RD_IDLE: begin
                 if(bus.ARvalid && bus.ARready) begin
@@ -82,8 +87,8 @@ module LSU #(parameter XLEN = 32)
         endcase
     end
 
-    enum logic [1:0] {WR_IDLE, WR_WAIT_RESP} wr_cur, wr_next;
     always_comb begin
+        wr_next = wr_cur;   // 同上
         case(wr_cur)
             WR_IDLE: begin
                 if ((bus.AWvalid && bus.AWready || aw_done) &&
@@ -177,8 +182,9 @@ module LSU #(parameter XLEN = 32)
                 default: ;
             endcase
 
+            // 非对齐访存已由 Wstrb/移位正确完成, 下面三条只是仿真期告警/报错, 综合期剥离
+`ifndef SYNTHESIS
             if (misaligned_access) begin
-                // LSU 用 x_mask 已能正确完成非对齐访存，仅记录异常码供 trap 使用，不 abort 仿真
                 $warning("MISALIGNED access at addr=0x%08x", addr);
             end
             if(bus.Rresp != 2'b00) begin
@@ -189,6 +195,7 @@ module LSU #(parameter XLEN = 32)
                 $error("AXI4 Master LSU got write error code:%x at addr=0x%08x", 
                 bus.Bresp, bus.AWaddr, bus.Wdata);
             end
+`endif
         end
     end
 

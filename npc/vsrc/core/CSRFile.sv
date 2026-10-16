@@ -4,15 +4,14 @@ module CSRFile #(parameter XLEN=32)
 (
     input logic clk,
     input logic rst_n,
-    input Ctrl_sig_t ctrl_sig,
+    input defs_pkg::Ctrl_sig_t ctrl_sig,     // 端口类型必须全限定, 见 yosys-sta/fmax/README.md §前提3
     input logic [XLEN-1:0] csr_instruction,
     input logic [XLEN-1:0] CSR_RS1,
     input logic [XLEN-1:0] CSR_imm,
     input logic [XLEN-1:0] PC_current,
-    input logic csr_write_en,
 
     output logic [XLEN-1:0] csr_read_out,
-    output CSR_bundle_out csr_bundle_out
+    output defs_pkg::CSR_bundle_out csr_bundle_out
 );
     // 定义一些常用CSR寄存器地址
     localparam CSR_MCYCLE = 12'hB00; // 机器周期计数器（只读）
@@ -35,22 +34,12 @@ module CSRFile #(parameter XLEN=32)
     logic [XLEN-1:0] CSR_old; 
     logic [11:0] csr_addr;
     logic [2:0] CSR_op;
+    logic csr_write_en;
 
     assign CSR_op = csr_instruction[14:12];
     assign csr_addr = csr_instruction[31:20];
     assign CSR_old = csr_read_out;
-
-    `define DUMP_CSR(name) \
-        $display("%-10s = 0x%h", `"name`", name);
-
-    function void dump_all();
-        `DUMP_CSR(mstatus)
-        `DUMP_CSR(mtvec)
-        `DUMP_CSR(mepc)
-        `DUMP_CSR(mcause)
-        $display("-------------PC:0x%08h instruction = 0x%08h-------------", 
-        PC_current, csr_instruction);
-    endfunction
+    assign csr_write_en = (ctrl_sig.WB_sel == CSR && ctrl_sig.reg_write_en);
 
     always_comb begin : CSR_ALU
         case(CSR_op)
@@ -64,7 +53,7 @@ module CSRFile #(parameter XLEN=32)
         endcase
     end
 
-    // CSR读操作（组合逻辑）
+    // CSR寄存器值无条件异步读出
     always_comb begin : CSR_read
         case (csr_addr)
             CSR_MCYCLE:    csr_read_out = mcycle;
@@ -79,22 +68,27 @@ module CSRFile #(parameter XLEN=32)
         endcase
     end
 
-    assign csr_bundle_out = '{
-        CSR_tvec: mtvec, 
-        CSR_epc: mepc, 
-        CSR_mstatus: mstatus, 
-        CSR_mcause: mcause, 
-        CSR_mcycle: {mcycleh, mcycle}, 
-        CSR_mvendorid: mvendorid, 
-        CSR_marchid: marchid
-    };
+    // 逐字段赋给端口成员（不用 '{...} 赋值模式: yosys 不支持）
+    assign csr_bundle_out.CSR_tvec      = mtvec;
+    assign csr_bundle_out.CSR_epc       = mepc;
+    assign csr_bundle_out.CSR_mstatus   = mstatus;
+    assign csr_bundle_out.CSR_mcause    = mcause;
+    assign csr_bundle_out.CSR_mcycle    = {mcycleh, mcycle};
+    assign csr_bundle_out.CSR_mvendorid = mvendorid;
+    assign csr_bundle_out.CSR_marchid   = marchid;
 
     // CSR写操作（时序逻辑）
     always_ff @(posedge clk or negedge rst_n) begin : CSR_write
         if (!rst_n) begin
-            {mstatus, mtvec, mepc, mcause} <= '0;
+            mstatus  <= '0;
+            mtvec    <= '0;
+            mepc     <= '0;
+            mcause   <= '0;
+            mcycle   <= '0;
+            mcycleh  <= '0;
         end
         else begin
+            {mcycleh, mcycle} <= {mcycleh, mcycle} + 1; // 64位周期计数器
             if(ctrl_sig.PC_sel == PC_TRAP_ENT) begin : internal_trap
                 mepc <= PC_current; // 保存异常发生时的PC
                 mcause <= ctrl_sig.EXCPT_code; // 保存异常原因
@@ -119,12 +113,4 @@ module CSRFile #(parameter XLEN=32)
         end 
     end
 
-    always_ff @(posedge clk or negedge rst_n ) begin : cycle_counter
-        if (!rst_n) begin
-            mcycle <= '0;
-            mcycleh <= '0;
-        end else begin
-            {mcycleh, mcycle} <= {mcycleh, mcycle} + 1; // 64位周期计数器
-        end
-    end
 endmodule

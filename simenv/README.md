@@ -15,7 +15,7 @@
 | [**DESIGN.md**](DESIGN.md) | **设计与接口说明书（推荐先读）**：设计意图、分层、接口契约、每拍时序、源码速查表、扩展指南、踩坑点 |
 | [docs/DIFFTEST.md](docs/DIFFTEST.md) | 差分测试说明书：两层开关、参考库怎么编（PIE / `-lSDL2` 陷阱）、ABI、启动对齐、逐拍比对时序、已知阻塞与排障清单 |
 | [docs/refactor-history.md](docs/refactor-history.md) | 重构档案：症状取证、S0–S4 逐阶段验收证据、对拍脚本的坑（历史资料，非入门） |
-| [docs/Trace_design.md](docs/Trace_design.md) | Trace 设计（I/M/D/E/F + WaveTrace）：记录格式、mmap 环形落盘与命名、开关/参数表、实施顺序 T0–T5 与验收判据 |
+| [docs/Trace_guide.md](docs/Trace_guide.md) | **Trace 使用说明（唯一权威）**：I/M/D/E/F 记录格式、mmap 环形落盘与命名、参数总表、设备表、波形分片、边界与坑（旧 `Trace_design.md` 已缩成指针页） |
 | [docs/Perf_design.md](docs/Perf_design.md) | Perf 设计（**P0/P1/P2 已落地**）：采集留 RTL / 派生·报告·校验进 C++ 的分层、`perf_flat` 扁平 ABI（v2 含延迟直方图）、`Perf` 类与描述符表、报告/JSON/ROI/退出码契约、实施顺序 P0–P2 与验收判据 |
 
 ## 目录结构
@@ -26,7 +26,8 @@ simenv/
 ├── DESIGN.md                 # 设计与接口说明书
 ├── docs/DIFFTEST.md          # 差分测试说明书
 ├── docs/refactor-history.md  # 重构档案（历史）
-├── docs/Trace_design.md      # Trace 设计（I/M/D/E/F + WaveTrace）
+├── docs/Trace_guide.md       # Trace 使用说明（唯一权威）
+├── docs/Trace_design.md      # Trace 设计（指针页 → Trace_guide.md）
 ├── docs/Perf_design.md       # Perf 设计（P0/P1/P2 已落地）
 ├── include/                  # 对外接口头
 │   ├── Simlator.hpp          #   引擎类（对外主接口）
@@ -126,13 +127,13 @@ bash simenv/tests/run_smoke.sh --build
 参数解析只有一处实现：[`src/core/config.cpp`](src/core/config.cpp)（`Config::parse`），
 `TRACE_*`/`WAVE_*` 的结果收在 [`include/core/Config.hpp`](include/core/Config.hpp) 的 `TraceConfig` 里。
 
-trace 产物（M/D/E 行与 `TRACE_*` 参数的完整说明）见 [docs/Trace_design.md](docs/Trace_design.md)；
+trace 产物（I/M/D/E 行、`TRACE_*` 参数、设备表、波形与全部坑）见 **[docs/Trace_guide.md](docs/Trace_guide.md)**（唯一权威）；
 落盘的 `<isa>-<platform>-<prog>.trace` 是**纯文本**（头两行注释/计数 + 每条记录一整行、定宽 192 B），
 **不需要任何脚本**就能看：编辑器里直接打开、搜、过滤，或者：
 
 ```bash
-head -2 simenv/build/npc-itrace/riscv32e-npc-dummy.trace  # 头：ring/kinds/isa/plat/build/prog + count/next
-grep -c '^I ' <file>                                       # 数 I 行（不要用 stdout 的行数，见设计文档 §3.5）
+head -3 <file>                                             # 好几行头处：注释行 / 计数行 count= / 列名行（Trace_guide §3.1）
+grep -c '^I ' <file>                                       # 数条数（别用 wc -l：它恒为 TRACE_RING+3，见 Trace_guide §1.3）
 grep -n '^E ' <file>                                       # 只看事件行（看门狗 / BAD TRAP / difftest 失配…）
 sort -n -k2 <file> | tail -20                              # 环绕过一圈后，按 cycle 列恢复时间序
 ```
@@ -142,7 +143,7 @@ sort -n -k2 <file> | tail -20                              # 环绕过一圈后�
 # 看门狗/异常退出时会自动把"最后 N 条"打到 stdout（I/M/D/E 交错）；要正常结束也看就用 TRACE_DUMP=1
 make -C simenv ARCH=riscv32e-npc MTRACE=1 DTRACE=1 "$PWD/simenv/build/npc-mtrace-dtrace/sim_TopNPC"
 ./simenv/build/npc-mtrace-dtrace/sim_TopNPC --batch TRACE_KINDS=M TRACE_ADDR=80009000-80009fff <镜像>
-# 波形分片：只留最近 4 片，崩溃时"最后一段波形"= 最后一个 <VCD>_catNNNN.vcd
+# 波形分片：只留最近 4 片，崩溃时"最后一段波形"= 最后一个 <VCD 去扩展名>_catNNNN.fst（Trace_guide §6）
 make -C simenv ARCH=riscv32e-npc TRACE=1 "$PWD/simenv/build/npc-trace/sim_TopNPC"
 ./simenv/build/npc-trace/sim_TopNPC --batch WAVE_SLICE=100000 WAVE_KEEP=4 VCD=/tmp/w.vcd <镜像>
 ```
@@ -190,8 +191,8 @@ SMOKE_SLOW=1 bash simenv/tests/run_smoke.sh       # 再追加 SoC 的 amtest（�
 | S3 | 观察者化：difftest / 监视点 / ITRACE / 看门狗搬出主循环，引擎零功能开关 | ✅ |
 | S4 | 风格与接口清理：`Config` 单点解析并严格报错、值语义 + `unique_ptr` 所有权、单例收敛 | ✅ |
 | S5 | 看门狗「复位自愈 + 程序喂狗」（复用 `on_reset()` 与 `IDut::reset_sequence()`） | 计划中 |
-| T1 | Trace 基础设施：统一 `Tracer`（一个 mmap 环形文件、I/M/D/E 共用）+ 删除旧 ITRACE 私有环 | ✅ 见 [docs/Trace_design.md](docs/Trace_design.md) |
-| T2 | MTRACE（npc DPI 访存）+ `E` 事件（看门狗 / 监视点 / BAD TRAP / difftest 失配 / 致命 MMIO） | ✅ 见 [docs/Trace_design.md](docs/Trace_design.md) §3.3.1/§11 |
+| T1 | Trace 基础设施：统一 `Tracer`（一个 mmap 环形文件、I/M/D/E 共用）+ 删除旧 ITRACE 私有环 | ✅ 见 [docs/refactor-history.md](docs/refactor-history.md) §9 |
+| T2 | MTRACE（npc DPI 访存）+ `E` 事件（看门狗 / 监视点 / BAD TRAP / difftest 失配 / 致命 MMIO） | ✅ 见 [docs/refactor-history.md](docs/refactor-history.md) §9–§13 |
 | T3 | DTRACE（设备表 `DeviceMap`）+ 运行期过滤参数（`TRACE_KINDS/FROM_*/PC/ADDR/STDOUT/DUMP`） | ✅ 同上 |
 | T4 | WaveTrace 滚动分片（`WAVE_SLICE`/`WAVE_KEEP`，只留最近 k 片） | ✅ 同上 |
 | T5 | FTRACE（ELF 符号）+（可选）SoC 的 MTRACE tap | 计划中 |

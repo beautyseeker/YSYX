@@ -8,12 +8,12 @@ module ClintXbar #(parameter XLEN = 32) (
     AXI4.Master clint
 );
 
-    localparam CLINT_BASE = 32'h1000_0048;
+    localparam CLINT_BASE = 32'h0200_0000;
     localparam CLINT_SIZE = 32'h8; // mtime lo/hi
 
     logic ar_clint, aw_clint;
-    assign ar_clint = cpu.ARaddr inside {[CLINT_BASE : CLINT_BASE + CLINT_SIZE - 1]};
-    assign aw_clint = cpu.AWaddr inside {[CLINT_BASE : CLINT_BASE + CLINT_SIZE - 1]};
+    assign ar_clint = (cpu.ARaddr >= CLINT_BASE) && (cpu.ARaddr <= CLINT_BASE + CLINT_SIZE - 1);  // 不用 inside: yosys 不支持
+    assign aw_clint = (cpu.AWaddr >= CLINT_BASE) && (cpu.AWaddr <= CLINT_BASE + CLINT_SIZE - 1);
 
     // ---------- AR ----------
     assign clint.ARaddr  = cpu.ARaddr;

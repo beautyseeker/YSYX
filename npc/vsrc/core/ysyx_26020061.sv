@@ -158,8 +158,7 @@ module ysyx_26020061 #(
         .clk(clock), .rst_n(rst_n),
         .rs1_addr(Rs1_addr), .rs2_addr(Rs2_addr), .rd_addr(Rd_addr),
         .rs1_data(Rs1_data), .rs2_data(Rs2_data), .write_data(Wb_data),
-        .reg_write_en(ctrl_sig.reg_write_en && fire),
-        .gpr(gpr)
+        .reg_write_en(ctrl_sig.reg_write_en && fire)
     );
 
     logic [DATA_WIDTH-1:0] alu_a, alu_b;
@@ -188,7 +187,6 @@ module ysyx_26020061 #(
         .clk(clock), .rst_n(rst_n),
         .ctrl_sig(ctrl_sig), .csr_instruction(instruction),
         .PC_current(PC_current), .CSR_RS1(Rs1_data), .CSR_imm(imm_ext),
-        .csr_write_en(ctrl_sig.WB_sel == CSR && ctrl_sig.reg_write_en),
         .csr_read_out(CSR_reg), .csr_bundle_out(csr_bundle)
     );
 

@@ -1,7 +1,9 @@
 
 // `include "defs_pkg.sv"
 import defs_pkg::*;
+`ifndef SYNTHESIS   // DPI-C 只存在于仿真进程, 综合期剥离（见 yosys-sta/fmax/README.md）
 import "DPI-C" function void handle_sys_brk();
+`endif
 
 module IDU #(parameter DATA_WIDTH = 32, REG_ADDR_WIDTH = 5)
 (
@@ -18,7 +20,7 @@ module IDU #(parameter DATA_WIDTH = 32, REG_ADDR_WIDTH = 5)
 
     // 控制信号输出
     output logic [DATA_WIDTH-1:0] imm, // 经过扩展的最终立即数
-    output Ctrl_sig_t ctrl_sig,
+    output defs_pkg::Ctrl_sig_t ctrl_sig,   // 端口类型必须全限定, 见 yosys-sta/fmax/README.md §前提3
     output logic idu_ready
 );
 
@@ -26,25 +28,26 @@ module IDU #(parameter DATA_WIDTH = 32, REG_ADDR_WIDTH = 5)
 // inst为访存指令时,idu_ready = lsu_ready，等待LSU完成访存操作
 
     logic is_access_mem;
-    assign is_access_mem = ifu_valid && inst[6:0] inside {7'b0000011, 7'b0100011};
+    // yosys 不支持 inside, 等价展开为两条比较
+    assign is_access_mem = ifu_valid && (inst[6:0] == 7'b0000011 || inst[6:0] == 7'b0100011);
     assign idu_ready = is_access_mem ? lsu_ready : 1'b1;
 
 localparam logic ENABLE = 1'b1;
 localparam logic DISABLE = 1'b0;
-localparam Ctrl_sig_t DEFAULT_CTRL_SIG = '{
-    ALU_op: ALU_ADD,
-    reg_write_en: DISABLE,
-    mem_read_en: DISABLE,
-    mem_write_en: DISABLE,
-    WB_sel: ALU_RES,
-    jmp_en: DISABLE,
-    PC_sel: PC_PLUS4,
-    ALU_a_src_sel: A_SRC_REG,
-    ALU_b_src_sel: B_SRC_REG,
-    mem_sign: MEM_SIGNED,
-    mem_size: MEM_WORD,
-    EXCPT_code: EXC_NONE
-};
+    // 默认控制信号：逐字段拼装。yosys 内建前端既不认非限定类型, 也不支持 '{...} 赋值模式
+    defs_pkg::Ctrl_sig_t DEFAULT_CTRL_SIG;
+    assign DEFAULT_CTRL_SIG.ALU_op        = ALU_ADD;
+    assign DEFAULT_CTRL_SIG.reg_write_en  = DISABLE;
+    assign DEFAULT_CTRL_SIG.mem_read_en   = DISABLE;
+    assign DEFAULT_CTRL_SIG.mem_write_en  = DISABLE;
+    assign DEFAULT_CTRL_SIG.WB_sel        = ALU_RES;
+    assign DEFAULT_CTRL_SIG.jmp_en        = DISABLE;
+    assign DEFAULT_CTRL_SIG.PC_sel        = PC_PLUS4;
+    assign DEFAULT_CTRL_SIG.ALU_a_src_sel = A_SRC_REG;
+    assign DEFAULT_CTRL_SIG.ALU_b_src_sel = B_SRC_REG;
+    assign DEFAULT_CTRL_SIG.mem_sign      = MEM_SIGNED;
+    assign DEFAULT_CTRL_SIG.mem_size      = MEM_WORD;
+    assign DEFAULT_CTRL_SIG.EXCPT_code    = EXC_NONE;
 
     logic [6:0] opcode;
     logic [2:0] funct3;
@@ -200,9 +203,12 @@ localparam Ctrl_sig_t DEFAULT_CTRL_SIG = '{
                             ctrl_sig.jmp_en = ENABLE;
                             ctrl_sig.EXCPT_code = EXC_ECALL_M;
                         end else if (inst == 32'h00100073) begin // EBREAK
+                            // 停机只对仿真有意义, 综合期剥离（EBREAK 的硬件行为由 CSR/trap 路径承担）
+`ifndef SYNTHESIS
                             $display("EBREAK encountered at time %t. Simulation will stop.", $time);
                             handle_sys_brk();
                             $finish;
+`endif
                         end
                             else if(inst == 32'h30200073) begin // MRET
                                 ctrl_sig.jmp_en = ENABLE;

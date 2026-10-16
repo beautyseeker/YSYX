@@ -30,21 +30,21 @@ public:
     }
 
     // DPI 时刻的活信号（层次化引用只允许出现在平台适配器里，红线 1）
-    static uint32_t live_pc() { return DUT_CPU_SIG(g_top->rootp, PC_current); }
-    static uint32_t live_inst() { return DUT_CPU_SIG(g_top->rootp, instruction); }
+    static uint32_t live_pc() { return DUT_TOP_SIG(g_top->rootp, PC_current); }
+    static uint32_t live_inst() { return DUT_TOP_SIG(g_top->rootp, instruction); }
 
     // ---- 采样（只读，不推进时钟）----
     void sample(CoreSnapshot &s) override {
-        s.pc       = DUT_CPU_SIG(top_->rootp, PC_current);
-        s.next_pc  = DUT_CPU_SIG(top_->rootp, PC_next);
-        s.inst     = DUT_CPU_SIG(top_->rootp, instruction);
-        s.fire     = DUT_CPU_SIG(top_->rootp, fire);
+        s.pc       = DUT_TOP_SIG(top_->rootp, PC_current);
+        s.next_pc  = DUT_TOP_SIG(top_->rootp, PC_next);
+        s.inst     = DUT_TOP_SIG(top_->rootp, instruction);
+        s.fire     = DUT_TOP_SIG(top_->rootp, fire);
         s.in_reset = top_->reset != 0;
     }
 
     void sample_regs(CoreSnapshot &s) override {
         for (int i = 0; i < kNrGpr; ++i) {
-            s.gpr[i] = DUT_CPU_SIG(top_->rootp, gpr)[i];
+            s.gpr[i] = DUT_GPR(top_->rootp)[i];
         }
     }
 
@@ -96,7 +96,7 @@ public:
     // 层次化路径只允许出现在本文件；perf_flat 是 RTL 的"扁平数值 ABI"（含 2 字自描述头）
     size_t perf_count() const override {
 #if SIM_PERF
-        return DUT_CPU_SIG(top_->rootp, perf_flat).size();
+        return DUT_TOP_SIG(top_->rootp, perf_flat).size();
 #else
         return 0;   // PERF=0 的构建里 RTL 没有 perf_flat：报告安静降级
 #endif
@@ -104,7 +104,7 @@ public:
 
     void read_perf(uint64_t *out) const override {
 #if SIM_PERF
-        auto &a = DUT_CPU_SIG(top_->rootp, perf_flat);
+        auto &a = DUT_TOP_SIG(top_->rootp, perf_flat);
         for (size_t i = 0; i < a.size(); ++i) {
             out[i] = static_cast<uint64_t>(a[i]);
         }

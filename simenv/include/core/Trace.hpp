@@ -1,6 +1,6 @@
 #pragma once
 // =============================================================================
-// Trace.hpp —— 统一 trace 基础设施（T1，设计见 docs/Trace_design.md）
+// Trace.hpp —— 统一 trace 基础设施（T1，设计见 docs/Trace_guide.md）
 // =============================================================================
 
 #include "BuildConfig.h"
@@ -41,14 +41,7 @@ static constexpr uint32_t kTraceColsWidth  = kTraceColsText - 1;   // 列名行�
 static constexpr uint32_t kTraceHeaderSize = kTraceHeaderText + kTraceHeaderStats + kTraceColsText;  // 448
 
 // -----------------------------------------------------------------------------
-// 记录行的列布局（§3.1，所有 kind 一致）：
-//   第 1..5 列定宽（kind/cycle/inst_nr/pc/inst），第 6 列 body 定宽到 kTraceBodyWidth，
-//   第 7 列 note 因此从固定列开始 —— 于是 `; rd<=val`、`R M[..]`、`skip_ref` 这些尾注
-//   在不同 kind、不同行长度的行之间都对齐（列名行与各 kind 的格式串都按这套起点写）。
-//
-//   col  0 |  1 | 2..11   |12|13..22   |23|24..31|32|33..40|41|42..67  |68…
-//        # |    | cycle   |  | inst_nr |  | pc    |  | inst  |  | body   |note…
-//   （col 0 只有 1 字符，放不下 "kind"，所以列名行在那里放 '#' —— 行本身仍是注释）
+// 记录行的列布局
 // -----------------------------------------------------------------------------
 static constexpr uint32_t kColKind        = 0;    // 1 字符：I/M/D/E/F
 static constexpr uint32_t kColCycle       = 2;    // %010（十进制）
@@ -65,9 +58,6 @@ struct TraceEntry {
     char line[kTraceEntrySize];   // 定宽文本行：空格填充 + '\n'（文件里**不含任何 NUL 字节**）
 };
 static_assert(sizeof(TraceEntry) == kTraceEntrySize, "TraceEntry must stay 192 B");
-
-// header 同样全是文本：三行（注释行 / 计数行 / 列名行；都对人类可读，也能正则解析）。
-// 列名行紧跟在计数行之后、在首条记录之前 —— 这样 `cat`/`head -3` 就能看出每一列是什么。
 struct TraceFileHeader {
     char head[kTraceHeaderText];    // "#SIMTRACE v2 ring=1024 kinds=IMDE isa=... prog=... args=..." + '\n'
     char stats[kTraceHeaderStats];  // "count=0000000000000000555 next=0000000000000000555\n"
@@ -75,10 +65,7 @@ struct TraceFileHeader {
 };
 static_assert(sizeof(TraceFileHeader) == kTraceHeaderSize, "TraceFileHeader must stay 448 B");
 
-// -----------------------------------------------------------------------------
-// 反汇编（capstone，实现 src/utils/disasm.cpp）：trace 各 kind 共用。
-// T1 前它是 ITRACE 私有的 InstTracer 方法（include/monitor/itrace.hpp，已删）。
-// -----------------------------------------------------------------------------
+
 void trace_init_disasm();
 void trace_disassemble(char *str, int size, uint64_t pc, const uint8_t *code, int nbyte);
 void trace_format_body(char *body, size_t cap, uint32_t pc, uint32_t inst);
@@ -109,7 +96,7 @@ public:
         uint32_t    inst    = 0;
         int32_t     len     = 0;
         uint32_t    addr    = 0;        // M/D 行的访存地址（**只用于 TRACE_ADDR 过滤**，不进条目）
-        const char *text    = nullptr;  // 进环的一整行（纯文本，§3.1）
+        const char *text    = nullptr;  // 进环的一整行（纯文本，Trace_guide.md §2.1）
         const char *echo    = nullptr;
     };
 
@@ -127,7 +114,7 @@ public:
     void set_kinds(uint32_t mask) { kinds_ = mask & TRACE_ALL; }
     bool on(uint32_t kind) const { return (kinds_ & kind) != 0; }
 
-    // 过滤（§3.4）：kind 位 + cycle/inst 窗口 [from, to] + pc 范围（M/D 还看 addr）
+    // 过滤（Trace_guide.md §4）：kind 位 + cycle/inst 窗口 [from, to] + pc 范围（M/D 还看 addr）
     bool wanted(uint32_t kind, uint64_t cycle, uint64_t inst_nr, uint32_t pc) const;
     bool wanted_mem(uint32_t kind, uint64_t cycle, uint64_t inst_nr, uint32_t pc, uint32_t addr) const;
     const TraceFilter &filter() const { return filter_; }

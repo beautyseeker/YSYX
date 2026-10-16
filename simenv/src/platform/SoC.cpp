@@ -2,7 +2,7 @@
 // SoC.cpp —— SoC 平台（Verilator top = ysyxSoCFull）的 IDut 适配器
 // -----------------------------------------------------------------------------
 // 归属见 README §2 的 src/platform/（文件名与 Makefile 的 $(PLATFORM) 同名：SoC 大写）。
-// 本文件是**唯一**允许写 Verilator 层次化信号路径（DUT_CPU_SIG）与顶层引脚的地方；
+// 本文件是**唯一**允许写 Verilator 层次化信号路径（DUT_TOP_SIG）与顶层引脚的地方；
 // 引擎只经 IDut 访问 DUT。
 //
 // 内容来自 S2 之前那版 src/platform/SoC.cpp（platform_init/platform_tick 那版）+
@@ -95,16 +95,16 @@ public:
 
     // ---- 采样（只读，不推进时钟）----
     void sample(CoreSnapshot &s) override {
-        s.pc       = DUT_CPU_SIG(top_->rootp, PC_current);
-        s.next_pc  = DUT_CPU_SIG(top_->rootp, PC_next);
-        s.inst     = DUT_CPU_SIG(top_->rootp, instruction);
-        s.fire     = DUT_CPU_SIG(top_->rootp, fire);
+        s.pc       = DUT_TOP_SIG(top_->rootp, PC_current);
+        s.next_pc  = DUT_TOP_SIG(top_->rootp, PC_next);
+        s.inst     = DUT_TOP_SIG(top_->rootp, instruction);
+        s.fire     = DUT_TOP_SIG(top_->rootp, fire);
         s.in_reset = top_->reset != 0;
     }
 
     void sample_regs(CoreSnapshot &s) override {
         for (int i = 0; i < kNrGpr; ++i) {
-            s.gpr[i] = DUT_CPU_SIG(top_->rootp, gpr)[i];
+            s.gpr[i] = DUT_GPR(top_->rootp)[i];
         }
     }
 
@@ -147,7 +147,7 @@ public:
     // 层次化路径只允许出现在本文件；perf_flat 是 RTL 的"扁平数值 ABI"（含 2 字自描述头）
     size_t perf_count() const override {
 #if SIM_PERF
-        return DUT_CPU_SIG(top_->rootp, perf_flat).size();
+        return DUT_TOP_SIG(top_->rootp, perf_flat).size();
 #else
         return 0;   // PERF=0 的构建里 RTL 没有 perf_flat：报告安静降级
 #endif
@@ -155,7 +155,7 @@ public:
 
     void read_perf(uint64_t *out) const override {
 #if SIM_PERF
-        auto &a = DUT_CPU_SIG(top_->rootp, perf_flat);
+        auto &a = DUT_TOP_SIG(top_->rootp, perf_flat);
         for (size_t i = 0; i < a.size(); ++i) {
             out[i] = static_cast<uint64_t>(a[i]);
         }
@@ -164,7 +164,7 @@ public:
 #endif
     }
 
-    // 波形（T4，§5）：与 npc 适配器同一份实现（分片只在适配器里做，引擎不碰 VCD 类型）
+    // 波形（T4，Trace_guide.md §6）：与 npc 适配器同一份实现（分片只在适配器里做，引擎不碰 VCD 类型）
     void wave_on(const char *path, uint64_t slice_cycles, int keep) override {
 #if SIM_WAVE
         slice_cycles_ = slice_cycles;

@@ -1,5 +1,5 @@
 // =============================================================================
-// mtrace.cpp —— M 行（访存）记录（T2，格式见 docs/Trace_design.md §3.2）
+// mtrace.cpp —— M 行（访存）记录（T2，格式见 docs/Trace_guide.md §2.2）
 // =============================================================================
 #include "monitor.h"
 #include "core/Trace.hpp"
@@ -78,7 +78,7 @@ void mtrace_mem_read(uint32_t addr, uint32_t data, uint32_t pc, uint32_t inst) {
     } else {
         snprintf(note, sizeof(note), "R M[%08x]->%08x len=%d mask=0x%x", addr, data, len, mask);
     }
-    // body（反汇编）定宽补齐 + note（§3.1）：M 行与 I 行的第 7 列从同一列开始
+    // body（反汇编）定宽补齐 + note（Trace_guide.md §2.1）：M 行与 I 行的第 7 列从同一列开始
     char extra[112];
     trace_body_note(extra, sizeof(extra), row.body, note);
     char text[kTraceTextMax];
@@ -138,7 +138,7 @@ void dbg_row(uint32_t addr, uint32_t data, int len, char dir) {
     snprintf(note, sizeof(note), "%c M[%08x]%s%08x len=%d mask=0x%x mode=DBG",
              dir, addr, (dir == 'R') ? "->" : "<-", data, len, mask);
     char extra[112];
-    trace_body_note(extra, sizeof(extra), body, note);   // body 定宽补齐 + note（§3.1）
+    trace_body_note(extra, sizeof(extra), body, note);   // body 定宽补齐 + note（Trace_guide.md §2.1）
     char text[kTraceTextMax];
     snprintf(text, sizeof(text), "M %010" PRIu64 " %010" PRIu64 " %08x %08x %s",
              stat.cycle_nr, stat.inst_nr, pc, inst, extra);

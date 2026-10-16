@@ -19,14 +19,14 @@
 | 现有文件 | 实际承担 | 应归属 |
 |---|---|---|
 | `src/NPC.cpp` | 引擎循环 `execute/clock_tick/reset`、看门狗、ISA 寄存器名表、配置解析 | core + isa |
-| `include/Simlator.hpp` | 引擎头 + 平台信号访问（`DUT_CPU_SIG(top->rootp, ...)`）+ 配置/统计结构 | core + dut |
+| `include/Simlator.hpp` | 引擎头 + 平台信号访问（`DUT_TOP_SIG(top->rootp, ...)`）+ 配置/统计结构 | core + dut |
 | `src/platform/{npc,SoC}.cpp` | DPI 钩子、内存模型、镜像装载、复位引脚 | platform/{npc,SoC}.cpp（S2 后：IDut 适配器，路径不变） |
 | `src/memory/*`、`src/device/*` | 访存/串口，且直接反调 `Simlator::instance` | dut 提供、core 消费 |
 | `src/monitor/*` | sdb、difftest、反汇编、trap/看门狗打印 | debug + isa |
 
 具体症状（都是耦合的直接后果）：
 
-1. **引擎看得见平台信号**：`include/Simlator.hpp:150-153` 直接写死 `DUT_CPU_SIG(top->rootp, PC_current)` 等层次化路径；换平台/ISA 要改引擎头文件。
+1. **引擎看得见平台信号**：`include/Simlator.hpp:150-153` 直接写死 `DUT_TOP_SIG(top->rootp, PC_current)` 等层次化路径；换平台/ISA 要改引擎头文件。
 2. **主循环堆特性 IFDEF**：`src/NPC.cpp` 的 `execute()` 里 difftest、watchpoint、看门狗各插一段 → 每加一个功能都要改引擎。
 3. **平台层反调引擎单例**：`src/memory/pmem.cpp:83-96` 的 DPI 回调里直接 `Simlator::instance->set_state(...)`、`exit(-1)` → 平台与引擎双向依赖，无法单独测试。
 4. **C 风格配置解析**：`include/Simlator.hpp:70-82` 用 `char*`+`strncmp`+`atoi/strtoull`，**未知参数静默忽略**（`KEY=value` 曾被误判为镜像路径正是这个设计放大的）。（**S4 已消除**：`core/Config.hpp` 单点解析，认不出来直接报错退出）
@@ -215,7 +215,7 @@ for (each cycle) { dut->sample(snap); engine.advance();   // clock_tick + cycle_
 
 - **S0 ✅ 已完成** 纯搬家：`npc/sim/miniRV/{include,src,sim_main.cpp}` → `simenv/`，只改 `npc/Makefile` 的 `SIM_DIR`/`INC_PATH`，**零逻辑改动**，可随时回退。（双平台冒烟 11/11 通过）
 - **S1 ✅ 已完成（宏解耦，见 §5；提交见 git log）**：丢掉 `autoconf.h`，`CONFIG_*` → 自己的 `SIM_*`，开关显式定义 0/1，`-Wundef` 兜底。排在 DUT 边界之前的理由：它的产物就是后面各阶段要用的**词汇表**（`SIM_MBASE`/`NR_GPR`/`SIM_ITRACE`/`word_t` 的来源），先定词汇，S2 的接口就不用二次改名；且它风险低、可机械验证（T1）。
-- **S2 ✅ 已完成（DUT 边界）**：`core/IDut.hpp` 契约落地（`sample/sample_regs/tick/reset_sequence/load_image/final/wave_on/wave_off`，3 处定稿差异见 §3.1）；`src/platform/{npc,SoC}.cpp` 接管层次化信号路径、时钟/复位/波形、镜像装载与各自 DPI 外壳；`Simlator`/`Simlator.hpp` 里 `DUT_CPU_SIG`、`verilated.h`、`dut_top.h`、`top->*` 全部消失（只留 `IDut*` + 每拍快照）；DPI 钩子改成注册到 `src/core/dut_hooks.cpp` 的钩子表，`src/memory/pmem.cpp` 不再反向依赖 `Simlator::instance`（症状 3 消除）；旧 `src/platform/{npc,SoC}.cpp`（含 `platform_init`/`platform_tick` 的那份）与 `include/platform.h` 已删除，新适配器改为 `src/platform/{npc,SoC}.cpp`（路径同名，内容换成 `IDut` 实现）。验收：双平台重编 0 warning、冒烟 13/13、且 12 个用例的 inst/cycles/CPI 与 S2 前逐字节一致。
+- **S2 ✅ 已完成（DUT 边界）**：`core/IDut.hpp` 契约落地（`sample/sample_regs/tick/reset_sequence/load_image/final/wave_on/wave_off`，3 处定稿差异见 §3.1）；`src/platform/{npc,SoC}.cpp` 接管层次化信号路径、时钟/复位/波形、镜像装载与各自 DPI 外壳；`Simlator`/`Simlator.hpp` 里 `DUT_TOP_SIG`、`verilated.h`、`dut_top.h`、`top->*` 全部消失（只留 `IDut*` + 每拍快照）；DPI 钩子改成注册到 `src/core/dut_hooks.cpp` 的钩子表，`src/memory/pmem.cpp` 不再反向依赖 `Simlator::instance`（症状 3 消除）；旧 `src/platform/{npc,SoC}.cpp`（含 `platform_init`/`platform_tick` 的那份）与 `include/platform.h` 已删除，新适配器改为 `src/platform/{npc,SoC}.cpp`（路径同名，内容换成 `IDut` 实现）。验收：双平台重编 0 warning、冒烟 13/13、且 12 个用例的 inst/cycles/CPI 与 S2 前逐字节一致。
 - **S3 ✅ 已完成（观察者化）**：`core/Observer.hpp` 定下三钩子（见 §3.3 实现补充），difftest / 监视点 / ITRACE / 看门狗各迁成 `src/cpu/dut.cpp`、`src/monitor/sdb/watchpoint.cpp`、`src/monitor/itrace.cpp`、`src/monitor/watchdog.cpp` 里的一个观察者（工厂在自己文件里按 `#if SIM_XXX` 返回对象或 `nullptr`）；`src/core/observers.cpp` 是全工程唯一的装配点；`src/NPC.cpp` 的 `execute()` 瘦成 `step()` 三步（采样 → 推进时钟 → 通知观察者），引擎自身零功能开关。同时把 `InstTracer::push_irring/print_irring` 从引擎文件搬进 ITRACE 观察者（对象所有权仍留在引擎，属 S4）。验收：① 双平台 12 用例（cpu-tests × 2 平台）与前 S3 树**逐字节一致**；② 变体构建（`ITRACE=1 WATCHPOINT=1`）下 ITRACE 输出、监视点触发打印（读的正是 ITRACE 写的 `npc_state->logbuf`）、看门狗报告（含 IRING dump）三条路径也**逐字节一致**；③ `STALL=<n>` / `CYCLES=<n>` 两条看门狗路径运行期各自命中（退出码 255），默认阈值不误报；④ 冒烟 `PASS=14 FAIL=0`。
   - **顺手修的预存在 bug**：`CPU_Config::parse()` 里看门狗阈值原写作 `strncmp(argv[i], "DOG=", 6)`——拿 6 字节去比一个 4 字节字面量（`"DOG="` 之后紧跟 `'\0'`），于是任何 `DOG=<数字>` 都会在第 5 字节（数字 vs `'\0'`）不等，stall 阈值**永远设不上**（`npc/Makefile` 里 `DOG=` 的转发也因此形同虚设）；取值偏移 `+6` 本身就说明前缀本该是 6 字符。现按用户可见提示（`monitor.cpp` 的 `STALL=<cycles>`）与成员注释统一成 `STALL=`，长度/偏移自洽，`npc/Makefile` 同步改名（`STALL=N`）。
 - **S4 ✅ 已完成（风格与接口清理）**：① `Config` 类（原 `CPU_Config`）搬进 `core/Config.hpp` + `src/core/config.cpp`，成为**命令行解析的唯一入口**（S4 前引擎与 monitor 各解析一份、口径不同）：镜像路径相对/绝对都收（S4 前只认 `/home*`，相对路径被静默丢弃 → 日志里 `program <name>` 少一个名字）、`std::filesystem::path::filename()` 取代 `strrchr`、选项存 `std::optional<std::string>`（保持 `Parsed arguments` 行里"未给出 = `(null)`"的打印口径）、**未知参数/非法数值一律 usage + 非 0 退出**（S4 前静默按默认值跑）；② 所有权：`statistic/config/dut_data/npc_state` 从裸 `new/delete` 改成值成员（`npc_state` 顺带从"未初始化内存"变成零初始化），`IDut` 由 `dut_create()` 交 `unique_ptr` 给引擎，`InstTracer` 连同指令环一起归 ITRACE 观察者私有；③ 单例收敛：`Simlator::instance` 私有化为 `s_instance`，外部只经 `get_instance()`（断言非空）/`try_instance()`（可空），`Simlator` 禁止拷贝；④ 虚接口定型：`Observer` 补 `on_init()`/`on_report()` 两个钩子（monitor 不再直呼 ITRACE）、`IDut::dut_create` 返回 `unique_ptr`、`kNrGpr == NR_GPR` 用 `static_assert` 钉死。验收：① 双平台重编 **0 warning / 0 error**（另：`DIFFTEST=1` 与 `TRACE=1` 两个变体构建也各编过一次，均 0 warning）；② 双平台 12 例与 S3 树**逐用例逐字节一致**（12 个 `.log` 经归一化后 `same=12 diff=0`）；③ 新行为的专测——未知参数 `FOO=1`、非法数值 `CYCLES=abc`、两个镜像各自报错并以退出码 1 结束，`--help` 列出全部引擎开关，`STALL=5`/`CYCLES=100` 命中看门狗（退出码 255）而 `STALL=1000000` 不误报，相对路径镜像 + `--batch` 在后（AM `make run` 的顺序）能打印真文件名且 inst/cycles/CPI 与基线一致；④ 冒烟 `PASS=14 FAIL=0`；⑤ 变体 `ITRACE=1 WATCHPOINT=1` 下 S3 二进制与 S4 二进制 **A/B 逐字节**（除 argv[0] 路径/堆地址/行号/编译时间这些本来就该变的）：`itrace.log` 1431 行、`wd.log` 130 行（含 16 行 IRING dump，正是新的 `on_report()` 路径）、`wp.log` 76 行（1 次监视点打印，读的正是 ITRACE 写的 `logbuf`），capstone 加载行在同为第 12 行 → `on_init` 的位置没变。
@@ -299,6 +299,9 @@ SMOKE_SLOW=1 ./simenv/tests/run_smoke.sh    # 追加 SoC 的 amtest（含 video�
 
 `ITRACE=1` 的**逐条回显**另做一次严格对拍（不做归一化，只过滤两条已知归一化项）：基线 621 行 vs 新 621 行，除 `pmem host ptr` 与 `Build time` 外**逐字节相同**。
 
+> **v0.5 起**（2026-10-03）：这条对拍要带 `TRACE_STDOUT=1` 才是同一个现象 —— `ITRACE=1` 的默认已改为**不回显**（§12）；
+> 本轮（1360 行）的复测结果见 §12.3。
+
 ### 9.4 T1 的其它取证
 
 - 三处构建（`build/npc`、`build/npc-itrace`、`build/SoC`）`grep -c 'warning:'` = 0。
@@ -381,6 +384,8 @@ SMOKE_SLOW=1 ./simenv/tests/run_smoke.sh    # 追加 SoC 的 amtest（含 video�
 ```
 
 `ITRACE=1` 的**逐条回显**另做一次（T1 的 itrace 二进制 vs 新）：基线 621 行 / 新 621 行，归一化后**逐字节一致**。
+
+> **v0.5 起**（2026-10-03）：同上 —— 要带 `TRACE_STDOUT=1`（默认已不回显），本轮复测见 §12.3。
 
 ### 10.5 其它取证
 
@@ -473,3 +478,112 @@ T1 起环文件是「每槽前 32 B 二进制结构化字段 + 160 B 文本」�
 - **保持二进制但配一个读取脚本**：本末倒置（脚本要维护、崩溃现场还得先找脚本、`grep` 依旧用不了）。
 - **只把文本区清干净（`memset` 尾部）**：解决不了前 32 B 二进制 + 头 256 B 的乱码，也解决不了排序。
 
+
+## 12. v0.5：列名行 + body/note 对齐 + 默认不回显 + 窗口上界（2026-10-03）
+
+### 12.1 改了什么
+
+| | v0.4 | v0.5 |
+|---|---|---|
+| 环文件头 | 2 行（注释行 + 计数行，256 B） | **3 行**（加列名行，448 B）：`head -3` 就能看出每列是什么 |
+| 第 6/7 列（body/note） | 各 kind 自己拼，`; rd<=val` / `R M[..]` 的起点随 body 长度浮动 | 统一的 `trace_body_note()`：body 右补空格到 26 字符宽，note 固定在**第 68 列**（列名行按同一套起点写） |
+| `ITRACE=1` 逐条回显 | 默认就刷屏（历史行为） | **默认不刷**（`TRACE_STDOUT` 默认 0）；要那段逐字节历史输出就 `TRACE_STDOUT=1` |
+| 过滤窗口 | 只有下界 `TRACE_FROM_*` | 补上界 `TRACE_TO_INST` / `TRACE_TO_CYCLE`，**两端闭区间**；`from > to` 直接报错退出、不建文件 |
+| dump 的列名行 | — | `dump()` 首行说明之后第 1 行 = 列名行（与文件头第 3 行同一个 `format_cols_line()`） |
+
+改的文件：`include/core/Trace.hpp`（`kTraceColsText`/`kTraceColsWidth`/`kCol*` 常量 + 注释）、`src/core/trace.cpp`
+（`format_cols_line()`、`fputs_trimmed()`、`dump()`）、`src/monitor/{itrace,mtrace,dtrace}.cpp`（第 6/7 列组装）、
+`include/core/Config.hpp` + `src/core/config.cpp`（`TRACE_STDOUT` 默认 0、`TRACE_TO_*`）、
+`docs/Trace_design.md`（§3.1/§3.5/§4.1/§4.4/§7/§11）与本文。
+
+### 12.2 有意变更（基线重冻）
+
+1. **环文件尺寸 = 197056 B**（448 头 + 1024×192），**第 3 行是列名行** —— 还按"头 256 B"读的脚本会偏 192 B。
+2. **`ITRACE=1` 的 stdout 默认变短**：改动前默认就有逐条 `[cycle=…]`，现在默认 0 行
+   （dummy 实测：`build/npc-itrace` 65 行、trace 行 0）。§9.3 那条"逐条回显对拍"从本轮起要带 `TRACE_STDOUT=1`
+   才是同一个现象（带了以后 1360 行 `[cycle=` 与迁移前**逐字节相同**）。
+3. 记录行的第 6/7 列位置变了（body 定宽 26 字符、note 钉在第 68 列）—— 按"空格分词"解析的脚本不受影响，
+   按"固定列"解析的要对齐到新起点（列名行就是给这个用的）。
+
+### 12.3 逐字节对拍（12 例：npc/SoC × dummy,sum,fib,crc32,mersenne,prime）
+
+- 基线：`git worktree add --detach /tmp/v05base HEAD`（v0.5 之前的树，**只读**，不动历史），
+  在 worktree 里编出 `ITRACE=0` / `ITRACE=1` 两套二进制。
+- 结果：**IDENTICAL 12 / DIFF 0**（归一化只抹 ANSI 色码、日志前缀里的绝对路径、`pmem host ptr` 堆地址、
+  `Build time` 时间戳四类非语义差异；PC/寄存器/inst 计数/程序输出全部逐字节参与比较）。
+- 冒烟：`ITRACE=0 bash simenv/tests/run_smoke.sh`（不带 `--build`）→ **PASS=13 FAIL=0**
+  （T2 + T7 + npc 6 例 + SoC 5 例；T6 只在 `--build` 路径跑，故文档口径 14 = 13 + T6）。
+
+### 12.4 取证与踩坑
+
+- 列名行字节：`head -c 448 <f> | tail -c +257` = **192 B**、末字节 `\n`；列起点实测
+  `#`@0 / `cycle`@2 / `inst_nr`@13 / `pc`@24 / `inst`@33 / `body`@42 / `note`@68（详表见 `Trace_design.md` §11 的 v0.5 小节）。
+- 过滤窗口：`TRACE_TO_INST=50` → 50 条（末条 `inst_nr=50`）；`TRACE_FROM_INST=100 TRACE_TO_INST=200` → 101 条
+  （首条 100、末条 200）；`TRACE_FROM_CYCLE=1000 TRACE_TO_CYCLE=1200` → 46 条；`from>to` → `ERROR: … is above …` + rc=1 + **不建文件**。
+- dump：`CYCLES=500`（程序参数）触发看门狗 → `---- trace (last 113) ----` 的**下一行就是列名行**、
+  `---- end of trace ----` 收尾（正文无行尾空格）。
+- **坑 1（代码）**：`fputs_trimmed(fp, cols, kTraceColsText=192)` 把缓冲末尾的 `\n` 当成正文打出来 →
+  dump 里多一个空行。新增 `kTraceColsWidth = kTraceColsText - 1` 修掉，并在 `Trace.hpp` / `fputs_trimmed()`
+  注释里写清"第二参是**文本宽度**、不是缓冲长度"。
+- **坑 2（流程）**：`simenv/tests/run_smoke.sh` 写死 `build/npc` / `build/SoC`，而 Makefile 的默认已是
+  `ITRACE ?= 1` → 直接 `--build` 会停在"没有规则可制作目标 …/build/npc/sim_TopNPC"。本轮显式 `ITRACE=0` 跑通。
+  待定夺：改脚本路径为 `npc-itrace`/`SoC-itrace`，或在脚本里钉死 `ITRACE=0`。
+- **坑 3（环境，与 trace 无关）**：本轮 `--build` 编不过 —— 工作区 `simenv/include/npc.h` 刚被精简
+  （去掉了 `#include "common.h"` 与 `SIMLOG/IOLOG/MEMLOG/INSTLOG`），于是 `src/monitor/sdb/expr.cpp`
+  （首行 `#include "npc.h"`，正文用 `uint32_t`/`word_t`/`vaddr_t`/`ARRLEN`）编译失败
+  （`npc.h:6:17: error: variable or field 'handle_mem_access_error' declared void`）。
+  需要该改动的作者给 `expr.cpp` 补 `#include "common.h"`（或 `<cstdint>`），或在 `npc.h` 里补回包含。
+- 镜像：本轮用 `make -C am-kernels/tests/cpu-tests ARCH=riscv32e-{npc,SoC}`（各 35 例）重建了被清空的 cpu-tests 镜像。
+  该流程**不替换 `MAINARGS` 占位串**（dummy 会原样打印 `the_insert-arg_rule_in_Makefile_will_insert_mainargs_here`），
+  因此 dummy 的条数（本轮 I=1360、M+D=361）与 §10 时代记的 133/107/26 **不可直接比**（只影响条数，不影响行为）。
+
+
+---
+
+## 13. Perf：报告改描述符驱动 + JSON / ROI / 直方图（2026-10-05，P1+P2）
+
+设计与字段契约全部在 [Perf_design.md](Perf_design.md)（§6.2 文本+JSON、§6.3 校验与退出码、§11 P1/P2 完成记录）；
+这里只记**流程与坑**。
+
+### 13.1 改了什么
+
+- 报告由 `Perf` 的**描述符表**驱动（同一份表也供 JSON 用），`PERF_DETAIL=0|1|2` → 5 / 73 / 180 行；
+- `PERF_JSON=1` → `<PERF_FILE>.json`；`PERF_SNAP=<cycles>` → JSON 多出 `series`（逐窗增量）；
+- ABI **v2**：IFU/LSU 各追加 8 桶延迟直方图（`PERF_NR_CNT` 71 → **87**），校验 12 → **14**（末尾追加两条守恒）；
+- `PERF_CHECK_EXIT=1` → 校验失败非 0；`PerfObserver` 落在 `src/monitor/perf.cpp`（引擎侧零改动）。
+
+### 13.2 有意变更（**基线重冻**）
+
+- Perf 文本**整体换版**（这是 P1 明确要做的\"一次显式重基线\"）：
+  `dummy-riscv32e-npc.perf` **48 行 / 2579 B → 73 行 / 3554 B**（多出派生行与直方图行）。
+- 数值口径**没变**：用 P0 时代那份镜像跑新代码 → `cycles 2501  insts 558  IPC 0.2231  CPI 4.48`，与 §9/§10 记的一致。
+- 其余产物（trap/日志 stdout）不变：冒烟 11 例的 `HIT A GOOD TRAP!` 判定照旧。
+
+### 13.3 取证（本轮实测）
+
+- 三处 `make` 0 warning：`build/npc`(PERF=1) / `build/SoC`(PERF=1) / `build/npc-noperf-itrace-diff`(PERF=0,ITRACE=1,DIFFTEST=1)。
+- 冒烟：`bash simenv/tests/run_smoke.sh --build` → **PASS=15 FAIL=0**（新增 **T8** = 报告/JSON/退出码契约）。
+- 负向（必须做，否则 T8 只是\"永远 PASS\"）：注入一条恒等式失败 → 带 `PERF_CHECK_EXIT=1` **rc=1**、不带则 rc=0；
+  T8 当场报 `13 / 1` 并 FAIL。
+- 跨用例：npc 6 例 + SoC 5 例逐个带 `PERF_CHECK_EXIT=1` → **rc=0、各 14 PASS / 0 FAIL**（直方图守恒在真实程序里也成立）。
+- JSON：`python3 -m json.tool` 通过；`PERF_SNAP=0`（默认）**没有** `series` 键 → 默认 schema 与改版前一致。
+
+### 13.4 坑（两条都会\"假通过\"，务必记住）
+
+- **坑 1（构建）**：`simenv/Makefile` 里目标是**绝对路径**（`$(BUILD_DIR)/sim_$(MODULE)`），
+  所以 `make -C simenv ARCH=riscv32e-npc build/npc/sim_TopNPC` 这种**相对写法不会报错**，只会打印
+  \"对 build/npc/sim_TopNPC 无需做任何事\" —— 静默复用旧二进制。冒烟一直用绝对路径（`$BIN_NPC`），
+  README 的快速开始也改成 `"$PWD/simenv/build/..."`。另：`PERF=1` 在 `--build` 时不能省，
+  因为 `build/npc`、`build/SoC` 就是 **PERF=1 的产物目录**（默认 PERF=0 会算到 `build/npc-noperf/`）。
+- **坑 2（镜像口径）**：重建 cpu-tests 镜像的流程**不替换 `MAINARGS` 占位串**（同 §12.4）→ dummy 会打印那句
+  占位长串，于是当前镜像 `cycles 6177  insts 1363  CPI 4.53`，与 §9/§10 记的 2501/558 **不是同一份镜像**。
+  比数值前先确认镜像口径；trap 判定与 14 条恒等式在两种镜像上都全 PASS。
+
+
+## 附：trace 文档换版（2026-10-16）
+
+- `docs/Trace_design.md`（821 行）瘦身为指针页；正文并入新建的 `docs/Trace_guide.md`
+  （使用导向：记录格式 / 环文件与命名 / 参数总表 / 设备表 / 波形 / 边界与坑）。旧 § 到新位置的对照表在指针页里。
+- 原因：旧文里只有约 1/4 是“今天照着做”需要的内容，其余是逐阶段订正流水 / 交付证据 / 重复的白话；
+  而交付证据本来就在本档 §9–§13（本档不损，仅更新链接指向）。
+- 代码注释里的 `§N` 已改成显式 `Trace_guide.md §N`（避免与其他文档的 § 混淆）。
