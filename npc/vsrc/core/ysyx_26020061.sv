@@ -87,6 +87,14 @@ module ysyx_26020061 #(
     logic fire /* verilator public_flat_rd */;
     logic flush;
 
+    // IFU ↔ Icache 握手
+    logic        icache_req_valid;
+    logic        icache_req_ready;
+    logic [31:0] icache_req_addr;
+    logic        icache_resp_valid;
+    logic        icache_resp_ready;
+    logic [31:0] icache_resp_inst;
+
     logic rst_n;
     assign rst_n = ~reset;
 
@@ -117,7 +125,7 @@ module ysyx_26020061 #(
     logic ifu_valid;
 
     AXI4 #(.XLEN(DATA_WIDTH)) lsu_bus   (clock);
-    AXI4 #(.XLEN(DATA_WIDTH)) ifu_bus   (clock);
+    AXI4 #(.XLEN(DATA_WIDTH)) inst_bus   (clock);
     AXI4 #(.XLEN(DATA_WIDTH)) cpu_bus   (clock);
     AXI4 #(.XLEN(DATA_WIDTH)) ext_bus   (clock);
     AXI4 #(.XLEN(DATA_WIDTH)) timer_bus (clock);
@@ -134,18 +142,37 @@ module ysyx_26020061 #(
 
     IFU #(.DATA_WIDTH(DATA_WIDTH), .ADDR_WIDTH(ADDR_WIDTH), .RESET_VEC(RESET_VEC)) ifu (
         .clk(clock), .rst_n(rst_n),
-        .idu_ready(idu_ready),
-        .PC_current(PC_current), .PC_next(PC_next),
-        .instruction(instruction), .ifu_valid(ifu_valid),
+        .PC_next(PC_next), .idu_ready(idu_ready),
+        .icache_req_valid(icache_req_valid),
+        .icache_req_ready(icache_req_ready),
+        .icache_req_addr(icache_req_addr),
+        .icache_resp_valid(icache_resp_valid),
+        .icache_resp_inst(icache_resp_inst),
+        .ifu_valid(ifu_valid),
+        .ifu_ready(icache_resp_ready),
+        .PC_current(PC_current),
+
 `ifdef PERF
 `ifdef VERILATOR
         .perf_blk(ifu_perf),
-        .perf_hist(ifu_hist),
+        .perf_hist(ifu_hist)
 `endif
 `endif
-        .bus(ifu_bus.Master)
+        .instruction(instruction)
     );
+
     assign fire = ifu_valid && idu_ready;
+
+    Icache #(.BYTES(4), .CNT(32), .XLEN(DATA_WIDTH)) icache (
+        .clk(clock), .rst_n(rst_n),
+        .addr_valid(icache_req_valid),
+        .addr(icache_req_addr),
+        .cache_ready(icache_req_ready),
+        .inst_ready(icache_resp_ready),
+        .inst_valid(icache_resp_valid),
+        .inst(icache_resp_inst),
+        .bus(inst_bus.Master)
+    );
 
     IDU #(.DATA_WIDTH(DATA_WIDTH), .REG_ADDR_WIDTH(REG_ADDR_WIDTH)) idu (
         .clk(clock), .rst_n(rst_n),
@@ -211,7 +238,7 @@ module ysyx_26020061 #(
 
     Arbiter #(.XLEN(DATA_WIDTH)) arbiter (
         .clk(clock), .rst_n(rst_n),
-        .lsu(lsu_bus.Slave), .ifu(ifu_bus.Slave), .xbar(cpu_bus.Master)
+        .lsu(lsu_bus.Slave), .ifu(inst_bus.Slave), .xbar(cpu_bus.Master)
     );
 
     ClintXbar #(.XLEN(DATA_WIDTH)) clint_xbar (
@@ -298,7 +325,7 @@ module ysyx_26020061 #(
                            .inc(fire && perf_class == IC_BRANCH && PC_next != PC_current + 32'd4),
                            .val(top_perf[TOP_BRANCH_TAKEN]));
     // 仲裁器在 IDLE 拍不给任何主机 ready，这部分等待单独拎出来
-    perf_ctr u_ifu_arb_wait(.clk(clock), .rst_n(rst_n), .inc(ifu_bus.ARvalid && !cpu_bus.ARvalid),
+    perf_ctr u_ifu_arb_wait(.clk(clock), .rst_n(rst_n), .inc(inst_bus.ARvalid && !cpu_bus.ARvalid),
                             .val(top_perf[TOP_IFU_ARB_WAIT]));
     perf_ctr u_lsu_rd_wait (.clk(clock), .rst_n(rst_n), .inc(lsu_bus.ARvalid && !cpu_bus.ARvalid),
                             .val(top_perf[TOP_LSU_RD_ARB_WAIT]));
@@ -330,7 +357,7 @@ module ysyx_26020061 #(
 
     // 报告时刻的活信号（两条校验要用，见 perf_pkg.sv 的 *_LIVE_* 索引）
     assign top_perf[TOP_LIVE_IFU_VALID]  = 64'(ifu_valid);
-    assign top_perf[TOP_LIVE_IFU_RREADY] = 64'(ifu_bus.Rready);
+    assign top_perf[TOP_LIVE_IFU_RREADY] = 64'(inst_bus.Rready);
 `endif
 `endif
 

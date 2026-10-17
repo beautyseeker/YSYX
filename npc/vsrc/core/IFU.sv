@@ -7,24 +7,31 @@ import perf_pkg::*;   // 双锁：PERF=统计开关；VERILATOR=只准在仿真�
 
 module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_0000)
 (
-    input logic                  clk,
-    input logic                  rst_n,
-    input logic [DATA_WIDTH-1:0] PC_next,
-    input logic                  idu_ready,
-    // input logic                  i_flush,
+    input  logic                  clk,
+    input  logic                  rst_n,
+    input  logic [DATA_WIDTH-1:0] PC_next,
+    input  logic                  idu_ready,
 
-    output logic [DATA_WIDTH-1:0] PC_current,
-    output logic [DATA_WIDTH-1:0] instruction,
+    // 与 Icache 的接口
+    output logic                  icache_req_valid,
+    input  logic                  icache_req_ready,
+    output logic [DATA_WIDTH-1:0] icache_req_addr,
+    input  logic                  icache_resp_valid,
+
+    input  logic [DATA_WIDTH-1:0] icache_resp_inst,
+
     output logic                  ifu_valid,
+    output logic                  ifu_ready,
+    output logic [DATA_WIDTH-1:0] PC_current,
 `ifdef PERF
 `ifdef VERILATOR
     // 本模块自己的计数器块（只暴露数值，不含任何格式/名字）；索引见 perf_pkg.sv
     output logic [63:0]           perf_blk [IFU_NR_CNT],
     // 延迟直方图（P2.2）：独立小数组，桶号是模块本地 0..HIST_NR_BUCKET-1
-    output logic [63:0]           perf_hist [HIST_NR_BUCKET],
+    output logic [63:0]           perf_hist [HIST_NR_BUCKET]
 `endif
 `endif
-    AXI4.Master                   bus
+    output logic [DATA_WIDTH-1:0] instruction
 );
 
     enum logic [1:0] {IDLE, WAIT_RD, HOLD} current, next;
@@ -36,11 +43,11 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
         next = current;
         unique case (current)
             IDLE: begin
-                if (bus.ARvalid && bus.ARready)  // 发起取指请求
+                if (icache_req_ready)  // Icache就绪，向Icache发起取指请求
                     next = WAIT_RD;
             end
             WAIT_RD: begin
-                if (bus.Rvalid && bus.Rready)  // 取指响应到达，锁存指令
+                if (icache_resp_valid)  // Icache取指合法，响应到达锁存指令
                     next = HOLD;
             end
             HOLD: begin
@@ -52,46 +59,24 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
     end
 
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) current <= IDLE;
-        else        current <= next;
+        if (!rst_n) begin
+            current <= IDLE;
+            PC_current <= RESET_VEC;
+        end
+        else begin
+            current <= next;
+            if (fire)
+                PC_current <= PC_next;
+            if(current == WAIT_RD && icache_resp_valid)
+                instruction <= icache_resp_inst;
+        end
     end
-
-    always_ff @(posedge clk) begin
-        if (current == WAIT_RD && bus.Rvalid && bus.Rready)
-            instruction <= bus.Rdata;
-    end
-
-    // 单拍取指：len=0, size=word, burst=INCR
-    assign bus.ARaddr  = PC_current;
-    assign bus.ARvalid = current == IDLE;
-    assign bus.ARid    = '0;
-    assign bus.ARlen   = '0;
-    assign bus.ARsize  = 3'b010;
-    assign bus.ARburst = 2'b01;
-    assign bus.Rready  = current == WAIT_RD;
-
-    // IFU取指模块只读不涉及任何写通道信号
-    assign bus.AWaddr  = '0;
-    assign bus.AWvalid = 1'b0;
-    assign bus.AWid    = '0;
-    assign bus.AWlen   = '0;
-    assign bus.AWsize  = '0;
-    assign bus.AWburst = '0;
-    assign bus.Wdata   = '0;
-    assign bus.Wstrb   = '0;
-    assign bus.Wvalid  = 1'b0;
-    assign bus.Wlast   = 1'b0;
-    assign bus.Bready  = 1'b1;
 
     // 只用寄存器态对外 valid，避免 respValid→译码→地址→Xbar 组合环
+    assign icache_req_valid = (current == IDLE) && icache_req_ready;
     assign ifu_valid   = (current == HOLD);
-
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n)
-            PC_current <= RESET_VEC;
-        else if (fire)
-            PC_current <= PC_next;
-    end
+    assign ifu_ready   = (current == IDLE);
+    assign icache_req_addr = PC_current;
 
 `ifdef PERF
 `ifdef VERILATOR
