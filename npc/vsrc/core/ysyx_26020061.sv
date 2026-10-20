@@ -238,7 +238,7 @@ module ysyx_26020061 #(
 
     Arbiter #(.XLEN(DATA_WIDTH)) arbiter (
         .clk(clock), .rst_n(rst_n),
-        .lsu(lsu_bus.Slave), .ifu(inst_bus.Slave), .xbar(cpu_bus.Master)
+        .lsu(lsu_bus.Slave), .ifu(inst_bus.Slave), .core(cpu_bus.Master)
     );
 
     ClintXbar #(.XLEN(DATA_WIDTH)) clint_xbar (

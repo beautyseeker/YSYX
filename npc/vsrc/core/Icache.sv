@@ -39,9 +39,11 @@ module Icache #(BYTES=4, CNT=16, XLEN=32)
     logic [XLEN-1 : 0]        addr_r;
     logic [XLEN-1 : 0]        cache_data_r;
     logic                     hit_r;
+    logic                     cacheable;
 
     assign {tag_r, idx_r, offset_r} = addr_r; // 直接映射
     assign {tag, idx, offset} = addr;
+    assign cacheable = (addr[31:28] == 4'd2) | (addr[31:28] == 4'd3);  // 仅MROM和Flash才可被Icache缓存
 
     enum logic [2:0] {IDLE, LOOKUP, AXI_REQ, AXI_RESP, RESP} current, next;
 
@@ -49,7 +51,7 @@ module Icache #(BYTES=4, CNT=16, XLEN=32)
         next = current;
         unique case (current)
             IDLE: begin
-                if (addr_valid && cache_ready) next = LOOKUP;
+                if (addr_valid && cache_ready) next = cacheable ? LOOKUP : AXI_REQ;
             end
             LOOKUP: begin
                 if (hit_r) next = RESP;
@@ -83,8 +85,10 @@ module Icache #(BYTES=4, CNT=16, XLEN=32)
                 IDLE: begin
                     if (addr_valid && cache_ready) begin
                         addr_r <= addr;
-                        hit_r  <= cache[idx].valid && (cache[idx].tag == tag);
-                        cache_data_r <= cache[idx].data;
+                        if(cacheable) begin
+                            hit_r  <= cache[idx].valid && (cache[idx].tag == tag);
+                            cache_data_r <= cache[idx].data;
+                        end
                     end
                 end
                 LOOKUP: begin

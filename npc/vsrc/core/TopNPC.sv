@@ -117,6 +117,7 @@ module TopNPC #(
     AXI4 #(.XLEN(DATA_WIDTH)) cpu_bus  (clk);
     AXI4 #(.XLEN(DATA_WIDTH)) ram_bus  (clk);
     AXI4 #(.XLEN(DATA_WIDTH)) uart_bus (clk);
+    AXI4 #(.XLEN(DATA_WIDTH)) clint_bus (clk);
 
     // 扁平 master ↔ interface
     assign cpu_bus.AWvalid = m_awvalid;
@@ -154,8 +155,8 @@ module TopNPC #(
     assign m_rid          = cpu_bus.Rid;
 
     Xbar #(.XLEN(DATA_WIDTH)) xbar (
-        .clk(clk), .rst_n(rst_n),
-        .cpu(cpu_bus.Slave), .ram(ram_bus.Master), .uart(uart_bus.Master)
+        .clk(clk), .rst_n(rst_n), .core(cpu_bus.Slave), 
+        .mem(ram_bus.Master), .uart(uart_bus.Master), .timer(clint_bus.Master)
     );
 
     RAM #(.XLEN(DATA_WIDTH)) ram (
@@ -164,6 +165,10 @@ module TopNPC #(
 
     UART #(.XLEN(DATA_WIDTH)) uart (
         .clk(clk), .rst_n(rst_n), .bus(uart_bus.Slave)
+    );
+
+    Timer #(.XLEN(DATA_WIDTH)) clint (
+        .clk(clk), .rst_n(rst_n), .bus(clint_bus.Slave)
     );
 
 endmodule

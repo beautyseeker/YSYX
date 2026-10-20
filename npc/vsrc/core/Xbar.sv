@@ -1,121 +1,133 @@
-// 仿真用交叉开关：主机 → RAM / UART（SoC 外设由 ysyxSoC 提供，此处仅 NPC 单测）
 module Xbar #(parameter XLEN = 32) (
-    input logic clk,
-    input logic rst_n,
+    input  logic clk,
+    input  logic rst_n,
 
-    AXI4.Slave  cpu,
-    AXI4.Master ram,
-    AXI4.Master uart
+    // 上游：来自 CPU Core Arbiter
+    AXI4.Slave  core,
+
+    // 下游：各种外设
+    AXI4.Master mem,
+    AXI4.Master uart,
+    AXI4.Master timer
 );
 
-    localparam PMEM_BASE = 32'h8000_0000;
-    // 与 NEMU CONFIG_MSIZE、AM riscv/npc 的堆上界一致
-    localparam PMEM_SIZE = 32'h0800_0000;
-    localparam UART_BASE = 32'h1000_0000;
+    // ==========================================
+    // 1. 读地址路由 (AR)
+    // ==========================================
+    wire sel_mem   = (core.ARaddr[31:28] == 4'h8);
+    wire sel_uart  = (core.ARaddr[31:12] == 20'h10000);
+    wire sel_timer = (core.ARaddr[31:12] == 20'h02000);
 
-    logic ar_ram, ar_uart, ar_err;
-    logic aw_ram, aw_uart, aw_err;
+    // 路由到 MEM
+    assign mem.ARvalid   = core.ARvalid && sel_mem;
+    assign mem.ARaddr    = core.ARaddr;
+    assign mem.ARid      = core.ARid;
+    assign mem.ARlen     = core.ARlen;
+    assign mem.ARsize    = core.ARsize;
+    assign mem.ARburst   = core.ARburst;
 
-    assign ar_ram  = cpu.ARaddr inside {[PMEM_BASE : PMEM_BASE + PMEM_SIZE - 1]};
-    assign ar_uart = cpu.ARaddr inside {[UART_BASE : UART_BASE + 4]};
-    assign ar_err  = !(ar_ram || ar_uart);
+    // 路由到 UART
+    assign uart.ARvalid  = core.ARvalid && sel_uart;
+    assign uart.ARaddr   = core.ARaddr;
+    assign uart.ARid     = core.ARid;
+    assign uart.ARlen    = core.ARlen;
+    assign uart.ARsize   = core.ARsize;
+    assign uart.ARburst  = core.ARburst;
 
-    assign aw_ram  = cpu.AWaddr inside {[PMEM_BASE : PMEM_BASE + PMEM_SIZE - 1]};
-    assign aw_uart = cpu.AWaddr inside {[UART_BASE : UART_BASE + 4]};
-    assign aw_err  = !(aw_ram || aw_uart);
+    // 路由到 TIMER
+    assign timer.ARvalid = core.ARvalid && sel_timer;
+    assign timer.ARaddr  = core.ARaddr;
+    assign timer.ARid    = core.ARid;
+    assign timer.ARlen   = core.ARlen;
+    assign timer.ARsize  = core.ARsize;
+    assign timer.ARburst = core.ARburst;
 
-    // ---------- AR ----------
-    assign ram.ARaddr  = cpu.ARaddr;
-    assign uart.ARaddr = cpu.ARaddr;
-    assign ram.ARid    = cpu.ARid;
-    assign uart.ARid   = cpu.ARid;
-    assign ram.ARlen   = cpu.ARlen;
-    assign uart.ARlen  = cpu.ARlen;
-    assign ram.ARsize  = cpu.ARsize;
-    assign uart.ARsize = cpu.ARsize;
-    assign ram.ARburst = cpu.ARburst;
-    assign uart.ARburst= cpu.ARburst;
-    assign ram.ARvalid  = cpu.ARvalid && ar_ram;
-    assign uart.ARvalid = cpu.ARvalid && ar_uart;
-    assign cpu.ARready  = ar_ram  ? ram.ARready  :
-                          ar_uart ? uart.ARready :
-                          cpu.ARvalid;
+    // AR 握手
+    assign core.ARready  = sel_mem   ? mem.ARready   :
+                           sel_uart  ? uart.ARready  :
+                           sel_timer ? timer.ARready : 1'b0;
 
-    // ---------- R ----------
-    logic err_rvalid;
-    assign cpu.Rvalid = ram.Rvalid | uart.Rvalid | err_rvalid;
-    assign cpu.Rdata  = ram.Rvalid  ? ram.Rdata  :
-                        uart.Rvalid ? uart.Rdata : '0;
-    assign cpu.Rresp  = err_rvalid ? 2'b11 :
-                        ram.Rvalid  ? ram.Rresp  :
-                        uart.Rvalid ? uart.Rresp : 2'b00;
-    assign cpu.Rid    = ram.Rvalid  ? ram.Rid  :
-                        uart.Rvalid ? uart.Rid : '0;
-    assign cpu.Rlast  = ram.Rvalid  ? ram.Rlast  :
-                        uart.Rvalid ? uart.Rlast :
-                        err_rvalid;
-    assign ram.Rready  = cpu.Rready;
-    assign uart.Rready = cpu.Rready;
+    // ==========================================
+    // 2. 读数据返回 (R)
+    // ==========================================
+    assign core.Rvalid = mem.Rvalid | uart.Rvalid | timer.Rvalid;
+    assign core.Rdata  = mem.Rvalid ? mem.Rdata : (uart.Rvalid ? uart.Rdata : timer.Rdata);
+    assign core.Rid    = mem.Rvalid ? mem.Rid   : (uart.Rvalid ? uart.Rid   : timer.Rid);
+    assign core.Rlast  = mem.Rvalid ? mem.Rlast : (uart.Rvalid ? uart.Rlast : timer.Rlast);
+    assign core.Rresp  = mem.Rvalid ? mem.Rresp : (uart.Rvalid ? uart.Rresp : timer.Rresp);
 
-    // ---------- AW ----------
-    assign ram.AWaddr  = cpu.AWaddr;
-    assign uart.AWaddr = cpu.AWaddr;
-    assign ram.AWid    = cpu.AWid;
-    assign uart.AWid   = cpu.AWid;
-    assign ram.AWlen   = cpu.AWlen;
-    assign uart.AWlen  = cpu.AWlen;
-    assign ram.AWsize  = cpu.AWsize;
-    assign uart.AWsize = cpu.AWsize;
-    assign ram.AWburst = cpu.AWburst;
-    assign uart.AWburst= cpu.AWburst;
-    assign ram.AWvalid  = cpu.AWvalid && aw_ram;
-    assign uart.AWvalid = cpu.AWvalid && aw_uart;
-    assign cpu.AWready  = aw_ram  ? ram.AWready  :
-                          aw_uart ? uart.AWready :
-                          cpu.AWvalid;
+    assign mem.Rready   = core.Rready && mem.Rvalid;
+    assign uart.Rready  = core.Rready && uart.Rvalid;
+    assign timer.Rready = core.Rready && timer.Rvalid;
 
-    // ---------- W ----------
-    assign ram.Wdata  = cpu.Wdata;
-    assign uart.Wdata = cpu.Wdata;
-    assign ram.Wstrb  = cpu.Wstrb;
-    assign uart.Wstrb = cpu.Wstrb;
-    assign ram.Wlast  = cpu.Wlast;
-    assign uart.Wlast = cpu.Wlast;
-    assign ram.Wvalid  = cpu.Wvalid && aw_ram;
-    assign uart.Wvalid = cpu.Wvalid && aw_uart;
-    assign cpu.Wready  = aw_ram  ? ram.Wready  :
-                         aw_uart ? uart.Wready :
-                         cpu.Wvalid;
+    // ==========================================
+    // 3. 写通道路由 (AW + W)
+    // ==========================================
+    wire sel_aw_mem   = (core.AWaddr[31:28] == 4'h8);
+    wire sel_aw_uart  = (core.AWaddr[31:12] == 20'h10000);
+    wire sel_aw_timer = (core.AWaddr[31:12] == 20'h02000);
 
-    // ---------- B ----------
-    logic err_bvalid;
-    assign cpu.Bvalid = ram.Bvalid | uart.Bvalid | err_bvalid;
-    assign cpu.Bresp  = err_bvalid ? 2'b11 :
-                        ram.Bvalid  ? ram.Bresp  :
-                        uart.Bvalid ? uart.Bresp : 2'b00;
-    assign cpu.Bid    = ram.Bvalid  ? ram.Bid  :
-                        uart.Bvalid ? uart.Bid : '0;
-    assign ram.Bready  = cpu.Bready;
-    assign uart.Bready = cpu.Bready;
+    // 路由 AW 到 MEM
+    assign mem.AWvalid   = core.AWvalid && sel_aw_mem;
+    assign mem.AWaddr    = core.AWaddr;
+    assign mem.AWid      = core.AWid;
+    assign mem.AWlen     = core.AWlen;
+    assign mem.AWsize    = core.AWsize;
+    assign mem.AWburst   = core.AWburst;
 
-    logic err_rd_pend, err_wr_pend;
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            err_rd_pend <= 1'b0;
-            err_wr_pend <= 1'b0;
-        end else begin
-            if (cpu.ARvalid && cpu.ARready && ar_err)
-                err_rd_pend <= 1'b1;
-            if (err_rvalid && cpu.Rready)
-                err_rd_pend <= 1'b0;
-            if (cpu.AWvalid && cpu.AWready && aw_err &&
-                cpu.Wvalid  && cpu.Wready)
-                err_wr_pend <= 1'b1;
-            if (err_bvalid && cpu.Bready)
-                err_wr_pend <= 1'b0;
-        end
-    end
-    assign err_rvalid = err_rd_pend;
-    assign err_bvalid = err_wr_pend;
+    // 路由 AW 到 UART
+    assign uart.AWvalid  = core.AWvalid && sel_aw_uart;
+    assign uart.AWaddr   = core.AWaddr;
+    assign uart.AWid     = core.AWid;
+    assign uart.AWlen    = core.AWlen;
+    assign uart.AWsize   = core.AWsize;
+    assign uart.AWburst  = core.AWburst;
+
+    // 路由 AW 到 TIMER
+    assign timer.AWvalid = core.AWvalid && sel_aw_timer;
+    assign timer.AWaddr  = core.AWaddr;
+    assign timer.AWid    = core.AWid;
+    assign timer.AWlen   = core.AWlen;
+    assign timer.AWsize  = core.AWsize;
+    assign timer.AWburst = core.AWburst;
+
+    // AW 握手
+    assign core.AWready  = sel_aw_mem   ? mem.AWready   :
+                           sel_aw_uart  ? uart.AWready  :
+                           sel_aw_timer ? timer.AWready : 1'b0;
+
+    // 路由 W 到 MEM
+    assign mem.Wvalid   = core.Wvalid && sel_aw_mem;
+    assign mem.Wdata    = core.Wdata;
+    assign mem.Wstrb    = core.Wstrb;
+    assign mem.Wlast    = core.Wlast;
+
+    // 路由 W 到 UART
+    assign uart.Wvalid  = core.Wvalid && sel_aw_uart;
+    assign uart.Wdata   = core.Wdata;
+    assign uart.Wstrb   = core.Wstrb;
+    assign uart.Wlast   = core.Wlast;
+
+    // 路由 W 到 TIMER
+    assign timer.Wvalid = core.Wvalid && sel_aw_timer;
+    assign timer.Wdata  = core.Wdata;
+    assign timer.Wstrb  = core.Wstrb;
+    assign timer.Wlast  = core.Wlast;
+
+    // W 握手
+    assign core.Wready  = sel_aw_mem   ? mem.Wready   :
+                          sel_aw_uart  ? uart.Wready  :
+                          sel_aw_timer ? timer.Wready : 1'b0;
+
+    // ==========================================
+    // 4. 写响应返回 (B)
+    // ==========================================
+    assign core.Bvalid = mem.Bvalid | uart.Bvalid | timer.Bvalid;
+    assign core.Bresp  = mem.Bvalid ? mem.Bresp : (uart.Bvalid ? uart.Bresp : timer.Bresp);
+    assign core.Bid    = mem.Bvalid ? mem.Bid   : (uart.Bvalid ? uart.Bid   : timer.Bid);
+
+    assign mem.Bready   = core.Bready && mem.Bvalid;
+    assign uart.Bready  = core.Bready && uart.Bvalid;
+    assign timer.Bready = core.Bready && timer.Bvalid;
 
 endmodule
