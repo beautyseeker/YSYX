@@ -1,8 +1,9 @@
 # ************ SoC平台镜像构建脚本 **************** #
 
-AM_SRCS := $(patsubst $(AM_HOME)/am/src/%,%,\
-             $(wildcard $(AM_HOME)/am/src/riscv/SoC/*.c \
-                        $(AM_HOME)/am/src/riscv/SoC/*.S))
+AM_SRCS := $(shell find $(AM_HOME)/am/src/riscv/SoC -type f \( -name "*.c" -o -name "*.S" \))
+
+# 将绝对路径裁剪为相对路径 (保持你原有的 patsubst 逻辑)
+AM_SRCS := $(patsubst $(AM_HOME)/am/src/%,%,$(AM_SRCS))
 
 CFLAGS    += -fdata-sections -ffunction-sections -O2
 LDSCRIPTS += $(AM_HOME)/scripts/SoC.ld

@@ -26,8 +26,10 @@ pass=0
 fail=0
 
 build() {
-  make -C "$WB/simenv" ARCH=riscv32e-npc "$BIN_NPC" || return 1
-  make -C "$WB/simenv" ARCH=riscv32e-SoC "$BIN_SOC" || return 1
+  # PERF=1 是必须的：BIN_NPC/BIN_SOC 这两个路径（build/npc、build/SoC）就是 PERF=1 的产物目录，
+  # 不带 PERF=1 时 make 算出的目标是 build/npc-noperf/... → 目标不匹配 → "无需做任何事" 静默假通过。
+  make -C "$WB/simenv" ARCH=riscv32e-npc PERF=1 "$BIN_NPC" || return 1
+  make -C "$WB/simenv" ARCH=riscv32e-SoC PERF=1 "$BIN_SOC" || return 1
 }
 
 # T1（README §5.3 黄金判据）：在 nemu 的 autoconf.h 缺席的情况下，用独立 BUILD_DIR 从零
@@ -35,8 +37,8 @@ build() {
 build_without_nemu_config() {
   BIN_NPC="$WB/simenv/build/npc-t1/sim_TopNPC"
   BIN_SOC="$WB/simenv/build/SoC-t1/sim_ysyxSoCFull"
-  make -C "$WB/simenv" ARCH=riscv32e-npc BUILD_DIR="$WB/simenv/build/npc-t1" "$BIN_NPC" || return 1
-  make -C "$WB/simenv" ARCH=riscv32e-SoC BUILD_DIR="$WB/simenv/build/SoC-t1" "$BIN_SOC" || return 1
+  make -C "$WB/simenv" ARCH=riscv32e-npc PERF=1 BUILD_DIR="$WB/simenv/build/npc-t1" "$BIN_NPC" || return 1
+  make -C "$WB/simenv" ARCH=riscv32e-SoC PERF=1 BUILD_DIR="$WB/simenv/build/SoC-t1" "$BIN_SOC" || return 1
 }
 
 # T2（README §5.3）：simenv 源码里不应再有被当作宏使用的 NEMU CONFIG_*（注释里对历史的说明不算）
@@ -121,7 +123,7 @@ t7_check() {
   local strip='s@/\*([^*]|\*[^/])*\*/@@g; s@//.*$@@'
   local hits legacy
   # T2/T3 起：M/D/E 的记录入口（mtrace_* / dtrace_* / trace_event）也不许出现在引擎里 ——
-  # 事件驱动的那几类各自的归属点见 docs/Trace_design.md §2.2（平台 DPI 外壳 / 各诊断点）
+  # 事件驱动的那几类各自的归属点见 docs/Trace_guide.md §2.2（平台 DPI 外壳 / 各诊断点）
   hits="$(sed -E "$strip" "$WB/simenv/src/Simulator.cpp" 2>/dev/null \
           | grep -nE 'difftest_step|wp_scan_wp|print_watchdog_state|trace_disassemble|trace_init_disasm|tracer\.record|mtrace_mem_read|mtrace_mem_write|mtrace_dbg_read|mtrace_dbg_write|dtrace_mmio_write|trace_event|#if SIM_(DIFFTEST|WATCHPOINT|ITRACE|MTRACE|DTRACE|FTRACE)' || true)"
   legacy="$(grep -rlE 'InstTracer|iring_buf|IRING_SIZE|push_irring|print_irring|monitor/itrace\.hpp' \
@@ -130,7 +132,7 @@ t7_check() {
                 sed -E "$strip" "$f" | grep -nE 'InstTracer|iring_buf|IRING_SIZE|push_irring|print_irring|monitor/itrace\.hpp' | sed "s|^|$f:|"
               done || true)"
   local missing=""
-  for f in make_watchdog_observer make_difftest_observer make_watchpoint_observer make_itrace_observer; do
+  for f in make_watchdog_observer make_difftest_observer make_watchpoint_observer make_itrace_observer make_perf_observer; do
     grep -q "$f" "$WB/simenv/src/core/observers.cpp" 2>/dev/null || missing="$missing $f"
   done
   if [ -n "$hits" ] || [ -n "$legacy" ] || [ -n "$missing" ]; then
@@ -140,7 +142,67 @@ t7_check() {
     [ -n "$missing" ] && echo "    | 装配处缺少:$missing"
     fail=$((fail + 1))
   else
-    echo "[PASS] T7: 引擎零每拍功能代码（含零 #if SIM_*TRACE），旧 ITRACE 环已删净，四个观察者都在 src/core/observers.cpp 装配"
+    echo "[PASS] T7: 引擎零每拍功能代码（含零 #if SIM_*TRACE），旧 ITRACE 环已删净，五个观察者都在 src/core/observers.cpp 装配"
+    pass=$((pass + 1))
+  fi
+}
+
+# T8（P1/P2 验收）：性能产物必须"给人看 + 给机器读"两用，且恒等式一条不挂。
+# 用 npc/dummy 一条镜像（最快）覆盖四件事：① 文本 14 条恒等式全 PASS；② JSON 可解析且键齐；
+# ③ PERF_SNAP=0 时没有 series（= P1 schema 完全一致）；④ 有 SNAP 时 series 逐窗递增且校验仍全 PASS。
+t8_check() {
+  local img="$CPU_BIN_DIR/dummy-riscv32e-npc.bin" bin="$BIN_NPC"
+  if [ ! -f "$bin" ] || [ ! -f "$img" ]; then
+    echo "[FAIL] T8: 缺二进制或镜像（$bin / $img）"
+    fail=$((fail + 1))
+    return
+  fi
+  local npf="$TMP/t8-nosnap.perf" spf="$TMP/t8-snap.perf" bad="" rc1=0 rc2=0
+  # PERF_FILE 是环境变量；PERF_* 是程序参数（且必须排在镜像之前，见 README §运行期参数）
+  PERF_FILE="$npf" timeout "$TIMEOUT" "$bin" --batch PERF_JSON=1 PERF_SNAP=0 "$img" >"$TMP/t8-a.log" 2>&1 || rc1=$?
+  PERF_FILE="$spf" timeout "$TIMEOUT" "$bin" --batch PERF_JSON=1 PERF_SNAP=250 PERF_CHECK_EXIT=1 "$img" >"$TMP/t8-b.log" 2>&1 || rc2=$?
+
+  local np nf
+  np="$(grep -c '^  \[PASS\]' "$npf" 2>/dev/null || true)"
+  nf="$(grep -c '^  \[FAIL\]' "$npf" 2>/dev/null || true)"
+  [ "$np" = 14 ] && [ "$nf" = 0 ] || bad="$bad 恒等式应 14 PASS / 0 FAIL，实际 $np / $nf;"
+  [ "$rc1" = 0 ] || bad="$bad 常规运行退出码 $rc1（应为 0）;"
+
+  if ! python3 - "$npf.json" "$spf.json" >"$TMP/t8-json.log" 2>&1 <<'PY'
+import json, sys
+a = json.load(open(sys.argv[1]))          # PERF_SNAP=0：默认 schema
+b = json.load(open(sys.argv[2]))          # PERF_SNAP=250：带 ROI 序列
+err = []
+for k in ("abi", "isa", "platform", "program", "totals", "counters", "instruction_mix", "derived", "checks"):
+    if k not in a:
+        err.append("缺键 " + k)
+if a.get("abi") != 2:
+    err.append("abi 不是 2")
+if len(a["checks"]) != 14 or not all(c["ok"] for c in a["checks"]):
+    err.append("默认 JSON 的 checks 不是 14 条全 ok")
+if "series" in a:
+    err.append("PERF_SNAP=0 仍写了 series")
+s = b.get("series")
+if not s or len(s) < 2:
+    err.append("PERF_SNAP=250 的 series 少于 2 个窗口")
+else:
+    if s[-1]["cycle"] <= s[-2]["cycle"]:
+        err.append("series 的 cycle 未递增")
+    if "counters" in s[-1] or "IFU" not in s[-1] or "hist_fetch_b1" not in s[-1]["IFU"]:
+        err.append("series 项的结构不是 {cycle,window,cycles,insts,ipc,cpi,IFU,LSU}")
+if len(b["checks"]) != 14 or not all(c["ok"] for c in b["checks"]):
+    err.append("SNAP 运行下 checks 有 FAIL")
+print("; ".join(err) if err else "ok")
+sys.exit(1 if err else 0)
+PY
+  then bad="$bad JSON: $(cat "$TMP/t8-json.log");"; fi
+  [ "$rc2" = 0 ] || bad="$bad PERF_CHECK_EXIT=1 且校验全过却返回 $rc2;"
+
+  if [ -n "$bad" ]; then
+    echo "[FAIL] T8: 性能报告/JSON 契约不满足：$bad"
+    fail=$((fail + 1))
+  else
+    echo "[PASS] T8: 文本 14 条恒等式全 PASS；JSON 键齐（PERF_SNAP=0 无 series）；SNAP=250 的 series 逐窗递增；PERF_CHECK_EXIT=1 → rc=0"
     pass=$((pass + 1))
   fi
 }
@@ -210,6 +272,7 @@ fi
 
 t2_check
 t7_check
+t8_check
 
 echo "==> npc 平台（cpu-tests）"
 for t in dummy sum fib crc32 mersenne prime; do

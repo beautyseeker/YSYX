@@ -9,7 +9,7 @@ module ClintXbar #(parameter XLEN = 32) (
 );
 
     localparam CLINT_BASE = 32'h0200_0000;
-    localparam CLINT_SIZE = 32'h8; // mtime lo/hi
+    localparam CLINT_SIZE = 32'h0001_0000;
 
     logic ar_clint, aw_clint;
     assign ar_clint = (cpu.ARaddr >= CLINT_BASE) && (cpu.ARaddr <= CLINT_BASE + CLINT_SIZE - 1);  // 不用 inside: yosys 不支持

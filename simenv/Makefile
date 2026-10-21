@@ -1,7 +1,7 @@
 # =============================================================================
 # 仿真平台构建脚本
-#   npc - cpu核 + 简易 Xbar/RAM/UART，快速验证cpu核实现正确性，以及理想访存情况下的核内性能
-#   soc - cpu核 + ysyxSoC总线桥 + MROM/UART/FLASH/PSRAM/SDRAM等外设仿真模型
+#   npc平台= cpu核 + 简易 Xbar/CLINT/RAM/UART，快速验证cpu核实现正确性，以及理想访存情况下的核内性能
+#   soc平台= cpu核 + ysyxSoC总线桥 + MROM/UART/FLASH/PSRAM/SDRAM等外设仿真模型
 #   可验证CPU核心在SoC总线协议与外设环境下交互的正确性与性能
 # =============================================================================
 
@@ -97,7 +97,7 @@ ifeq ($(PLATFORM),SoC)
 MODULE        := ysyxSoCFull
 TOP           := ysyxSoCFull
 VSRC_DIR      += $(SOC_HOME)/perip $(SOC_HOME)/build/
-VSRCS_EXCLUDE := TopNPC.sv RAM.sv UART.sv Xbar.sv SimpleBus_if.sv
+VSRCS_EXCLUDE := $(NPC_HOME)/vsrc/npc_device
 PLATFORM_VFLAGS := +define+PERF_SOC
 PLATFORM_CFLAGS := -DPLATFORM_SOC
 # `include "spi_defines.v" / "uart_defines.v" 与 RTL 同目录，Verilator 不会自动搜源文件所在目录
@@ -105,7 +105,7 @@ INC_PATH        += $(SOC_HOME)/perip/spi/rtl $(SOC_HOME)/perip/uart16550/rtl
 else
 MODULE        := TopNPC
 TOP           := TopNPC
-VSRCS_EXCLUDE := SimpleBus_if.sv
+VSRC_DIR += $(NPC_HOME)/vsrc/npc_device
 PLATFORM_VFLAGS :=
 PLATFORM_CFLAGS := -DPLATFORM_NPC
 INC_PATH        += $(NPC_HOME)/include

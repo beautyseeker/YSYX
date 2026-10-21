@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#define CLINT_BASE 0x02000000
+
 #define MROM_BASE 0x20000000
 #define MROM_SIZE (1 << 12) // 4KB
 

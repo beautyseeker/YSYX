@@ -156,7 +156,7 @@ module TopNPC #(
 
     Xbar #(.XLEN(DATA_WIDTH)) xbar (
         .clk(clk), .rst_n(rst_n), .core(cpu_bus.Slave), 
-        .mem(ram_bus.Master), .uart(uart_bus.Master), .timer(clint_bus.Master)
+        .mem(ram_bus.Master), .uart(uart_bus.Master)
     );
 
     RAM #(.XLEN(DATA_WIDTH)) ram (
@@ -167,8 +167,6 @@ module TopNPC #(
         .clk(clk), .rst_n(rst_n), .bus(uart_bus.Slave)
     );
 
-    Timer #(.XLEN(DATA_WIDTH)) clint (
-        .clk(clk), .rst_n(rst_n), .bus(clint_bus.Slave)
-    );
+    // NPC平台的PS2键盘输入，VGA显示外设硬件尚未实现
 
 endmodule
