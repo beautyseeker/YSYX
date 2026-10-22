@@ -1,5 +1,9 @@
 #include <am.h>
 #include <klib-macros.h>
+#include <nemu.h>
+
+#define SERIAL_LSR (SERIAL_PORT + 5)
+#define LSR_DR     0x01
 
 void __am_timer_init();
 void __am_gpu_init();
@@ -17,10 +21,12 @@ void __am_audio_play(AM_AUDIO_PLAY_T *);
 void __am_disk_config(AM_DISK_CONFIG_T *cfg);
 void __am_disk_status(AM_DISK_STATUS_T *stat);
 void __am_disk_blkio(AM_DISK_BLKIO_T *io);
-void __am_uart_rx(AM_UART_RX_T *rx);
+void __am_uart_rx(AM_UART_RX_T *rx) {
+  rx->data = (inb(SERIAL_LSR) & LSR_DR) ? inb(SERIAL_PORT) : 0xff;
+}
 static void __am_timer_config(AM_TIMER_CONFIG_T *cfg) { cfg->present = true; cfg->has_rtc = true; }
 static void __am_input_config(AM_INPUT_CONFIG_T *cfg) { cfg->present = true;  }
-static void __am_uart_config(AM_UART_CONFIG_T *cfg)   { cfg->present = false; }
+static void __am_uart_config(AM_UART_CONFIG_T *cfg)   { cfg->present = true;  }
 static void __am_net_config (AM_NET_CONFIG_T *cfg)    { cfg->present = false; }
 
 typedef void (*handler_t)(void *buf);
@@ -45,7 +51,8 @@ static void *lut[128] = {
   [AM_UART_RX     ] = __am_uart_rx,
 };
 
-static void fail(void *buf) { panic("access nonexist register"); }
+static void fail(void *buf) { panic("access nonexist register, \
+check your platform config and device implemention"); }
 
 bool ioe_init() {
   for (int i = 0; i < LENGTH(lut); i++)

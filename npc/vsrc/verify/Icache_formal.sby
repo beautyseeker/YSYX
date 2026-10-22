@@ -1,0 +1,29 @@
+# Icache 读数据一致性验证：REF(直读存储器) vs DUT(经 Icache)
+# 用法：cd npc/vsrc/verify && sby -f Icache_formal.sby
+#   bmc   ：30 拍内穷举所有输入组合（请求/地址/ready/AXI 延迟），找读数据不一致
+#   cover ：同一模型跑到 40 拍，报告命中/缺失/握手被拖住等场景是否可达
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 30
+cover: mode cover
+cover: depth 40
+
+[engines]
+smtbmc boolector
+
+[script]
+# 内建 read_verilog 不认 interface/modport，必须走 slang 前端（见 yosys-sta/fmax/README.md §4）
+plugin -i slang
+read_slang --single-unit --no-synthesis-define -DFORMAL --top Icache_formal \
+    AXI4.sv defs_pkg.sv Icache.sv Icache_formal.sv
+prep -top Icache_formal
+
+[files]
+../core/AXI4.sv
+../../../simenv/include/defs_pkg.sv
+../core/Icache.sv
+Icache_formal.sv
