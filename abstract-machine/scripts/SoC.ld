@@ -64,7 +64,7 @@ SECTIONS {
     . = ALIGN(4);
     _data_start = .;
 
-    /* RT-Thread：须进 PSRAM。勿用 extra.ld INSERT（会贴在 .sram.text 后误进 8K SRAM） */
+    /* 表块须落 .data 内（loader 只搬 .data）；勿用 extra.ld INSERT，会贴到 .sram.text 后进 8K SRAM */
     . = ALIGN(8);
     __fsymtab_start = .;
     KEEP(*(FSymTab))

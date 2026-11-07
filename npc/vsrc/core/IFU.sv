@@ -28,7 +28,7 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
     // 本模块自己的计数器块（只暴露数值，不含任何格式/名字）；索引见 perf_pkg.sv
     output logic [63:0]           perf_blk [IFU_NR_CNT],
     // 延迟直方图（P2.2）：独立小数组，桶号是模块本地 0..HIST_NR_BUCKET-1
-    output logic [63:0]           perf_hist [HIST_NR_BUCKET]
+    output logic [63:0]           perf_hist [HIST_NR_BUCKET],
 `endif
 `endif
     output logic [DATA_WIDTH-1:0] instruction
@@ -75,44 +75,50 @@ module IFU #(parameter DATA_WIDTH = 32, ADDR_WIDTH = 18, RESET_VEC = 32'h8000_00
     // 只用寄存器态对外 valid，避免 respValid→译码→地址→Xbar 组合环
     assign icache_req_valid = (current == IDLE) && icache_req_ready;
     assign ifu_valid   = (current == HOLD);
-    assign ifu_ready   = (current == IDLE);
+    assign ifu_ready   = (current == WAIT_RD);   // WAIT_RD 才收响应；给 IDLE 会让 Icache 在 RESP 空等 2 拍
     assign icache_req_addr = PC_current;
 
 `ifdef PERF
 `ifdef VERILATOR
-    // 取指六态（复位后每拍恰好落入其中一类）+ 按 PC 区域统计取指次数/拍数。
-    // 语义与重构前逐拍等价（六态之和 == 总周期，见 docs/Perf_design.md §6.3 的恒等式）。
+    // 取指六态（复位后每拍恰好落入其中一类）：等 Icache 收请求 / 等 Icache 回数据 / 等 IDU 收走。
+    // 六态之和 == 总周期（docs/Perf_design.md §6.3 恒等式 4）。
     perf_region_e ifu_region;
     assign ifu_region = perf_region(PC_current);
 
-    perf_ctr u_ar_stall  (.clk, .rst_n, .inc(current == IDLE    && !bus.ARready), .val(perf_blk[IFU_AR_STALL]));
-    perf_ctr u_ar_hs     (.clk, .rst_n, .inc(current == IDLE    &&  bus.ARready), .val(perf_blk[IFU_AR_HS]));
-    perf_ctr u_r_stall   (.clk, .rst_n, .inc(current == WAIT_RD && !bus.Rvalid),  .val(perf_blk[IFU_R_STALL]));
-    perf_ctr u_fetch     (.clk, .rst_n, .inc(current == WAIT_RD &&  bus.Rvalid),  .val(perf_blk[IFU_FETCH]));
-    perf_ctr u_hold_stall(.clk, .rst_n, .inc(current == HOLD    && !idu_ready),   .val(perf_blk[IFU_HOLD_STALL]));
-    perf_ctr u_fire      (.clk, .rst_n, .inc(current == HOLD    &&  idu_ready),   .val(perf_blk[IFU_FIRE]));
+    perf_ctr u_req_stall (.clk, .rst_n, .inc(current == IDLE    && !icache_req_ready),
+                          .val(perf_blk[IFU_REQ_STALL]));
+    perf_ctr u_req_hs    (.clk, .rst_n, .inc(current == IDLE    &&  icache_req_ready),
+                          .val(perf_blk[IFU_REQ_HS]));
+    perf_ctr u_resp_stall(.clk, .rst_n, .inc(current == WAIT_RD && !icache_resp_valid),
+                          .val(perf_blk[IFU_RESP_STALL]));
+    perf_ctr u_fetch     (.clk, .rst_n, .inc(current == WAIT_RD &&  icache_resp_valid),
+                          .val(perf_blk[IFU_FETCH]));
+    perf_ctr u_hold_stall(.clk, .rst_n, .inc(current == HOLD    && !idu_ready),
+                          .val(perf_blk[IFU_HOLD_STALL]));
+    perf_ctr u_fire      (.clk, .rst_n, .inc(current == HOLD    &&  idu_ready),
+                          .val(perf_blk[IFU_FIRE]));
 
     for (genvar i = 0; i < PERF_NR_REGION; i++) begin : g_rgn
-        perf_ctr u_rgn_cnt (.clk, .rst_n, .inc(current == WAIT_RD && bus.Rvalid && ifu_region == i),
+        perf_ctr u_rgn_cnt (.clk, .rst_n, .inc(current == WAIT_RD && icache_resp_valid && ifu_region == i),
                             .val(perf_blk[IFU_RGN_CNT + i]));
         perf_ctr u_rgn_cyc (.clk, .rst_n, .inc(current != HOLD && ifu_region == i),
                             .val(perf_blk[IFU_RGN_CYC + i]));
     end
 
-    // 取指延迟直方图（P2.2）：AR 握手起算、R 回来那拍取值；桶 b = b+1 拍，末桶 = ">=8"。
+    // 取指延迟直方图（P2.2）：请求握手起算、响应握手那拍取值；桶 b = b+1 拍，末桶 = ">=8"。
     // 与 IFU_FETCH 同拍完成 → Σ桶 == IFU_FETCH（校验 13）。
     logic [3:0] fetch_lat;
     logic [2:0] fetch_lat_bucket;
     always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n)                                             fetch_lat <= 4'd0;
-        else if (current == IDLE && bus.ARvalid && bus.ARready) fetch_lat <= 4'd1;
-        else if (current == WAIT_RD && !bus.Rvalid)             fetch_lat <= fetch_lat + 4'd1;
+        if (!rst_n)                                        fetch_lat <= 4'd0;
+        else if (current == IDLE && icache_req_ready)      fetch_lat <= 4'd1;
+        else if (current == WAIT_RD && !icache_resp_valid) fetch_lat <= fetch_lat + 4'd1;
     end
     assign fetch_lat_bucket = (fetch_lat >= 4'd8) ? 3'd7 : (fetch_lat[2:0] - 3'd1);
 
     for (genvar i = 0; i < HIST_NR_BUCKET; i++) begin : g_lat
         perf_ctr u_lat (.clk, .rst_n,
-                        .inc(current == WAIT_RD && bus.Rvalid && fetch_lat_bucket == 3'(i)),
+                        .inc(current == WAIT_RD && icache_resp_valid && fetch_lat_bucket == 3'(i)),
                         .val(perf_hist[i]));
     end
 `endif

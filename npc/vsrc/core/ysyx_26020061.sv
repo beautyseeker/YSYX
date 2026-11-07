@@ -135,8 +135,10 @@ module ysyx_26020061 #(
     // 各模块自己的计数器块（端口只出数值，不出名字/格式）
     logic [63:0] ifu_perf [IFU_NR_CNT];
     logic [63:0] lsu_perf [LSU_NR_CNT];
+    logic [63:0] ic_perf  [IC_NR_CNT];
     logic [63:0] ifu_hist [HIST_NR_BUCKET];
     logic [63:0] lsu_hist [HIST_NR_BUCKET];
+    logic [63:0] ic_hist  [HIST_NR_BUCKET];
 `endif
 `endif
 
@@ -155,7 +157,7 @@ module ysyx_26020061 #(
 `ifdef PERF
 `ifdef VERILATOR
         .perf_blk(ifu_perf),
-        .perf_hist(ifu_hist)
+        .perf_hist(ifu_hist),
 `endif
 `endif
         .instruction(instruction)
@@ -163,7 +165,7 @@ module ysyx_26020061 #(
 
     assign fire = ifu_valid && idu_ready;
 
-    Icache #(.BYTES(4), .CNT(32), .XLEN(DATA_WIDTH)) icache (
+    Icache #(.SIZE(4), .CNT(32), .XLEN(DATA_WIDTH)) icache (
         .clk(clock), .rst_n(rst_n),
         .addr_valid(icache_req_valid),
         .addr(icache_req_addr),
@@ -171,6 +173,12 @@ module ysyx_26020061 #(
         .inst_ready(icache_resp_ready),
         .inst_valid(icache_resp_valid),
         .inst(icache_resp_inst),
+`ifdef PERF
+`ifdef VERILATOR
+        .perf_blk(ic_perf),
+        .perf_hist(ic_hist),
+`endif
+`endif
         .bus(inst_bus.Master)
     );
 
@@ -308,25 +316,29 @@ module ysyx_26020061 #(
         for (int i = 0; i < TOP_NR_CNT; i++) perf_flat[TOP_BASE + i] = top_perf[i];
         for (int i = 0; i < HIST_NR_BUCKET; i++) perf_flat[HIST_IFU_FETCH + i] = ifu_hist[i];
         for (int i = 0; i < HIST_NR_BUCKET; i++) perf_flat[HIST_LSU_LOAD  + i] = lsu_hist[i];
+        for (int i = 0; i < IC_HIST_AXI; i++) perf_flat[IC_BASE + i] = ic_perf[i];   // 标量段
+        for (int i = 0; i < HIST_NR_BUCKET; i++) perf_flat[IC_BASE + IC_HIST_AXI + i] = ic_hist[i];
+        perf_flat[IC_BASE + IC_MISS_STALL_CYC] = ic_perf[IC_MISS_STALL_CYC];         // TMT（追加在桶之后）
     end
 
     // ---- TOP 块（提交级）：fire = 提交沿前一拍为高 ----
     inst_class_e perf_class;
     logic        perf_uses_alu;
     assign perf_class    = inst_class(instruction);
-    assign perf_uses_alu = perf_class inside {IC_ALU_R, IC_ALU_I, IC_UPPER, IC_LOAD,
-                                              IC_STORE, IC_BRANCH, IC_JALR};
+    assign perf_uses_alu = perf_class inside {ALU_R, ALU_I, UPPER, LOAD,
+                                              STORE, BRANCH, JALR};
 
     perf_ctr u_cyc        (.clk(clock), .rst_n(rst_n), .inc(1'b1),
                            .val(top_perf[TOP_CYCLE]));
     perf_ctr u_exu_done   (.clk(clock), .rst_n(rst_n), .inc(fire && perf_uses_alu),
                            .val(top_perf[TOP_EXU_DONE]));
     perf_ctr u_branch_tkn (.clk(clock), .rst_n(rst_n),
-                           .inc(fire && perf_class == IC_BRANCH && PC_next != PC_current + 32'd4),
+                           .inc(fire && perf_class == BRANCH && PC_next != PC_current + 32'd4),
                            .val(top_perf[TOP_BRANCH_TAKEN]));
-    // 仲裁器在 IDLE 拍不给任何主机 ready，这部分等待单独拎出来
-    perf_ctr u_ifu_arb_wait(.clk(clock), .rst_n(rst_n), .inc(inst_bus.ARvalid && !cpu_bus.ARvalid),
-                            .val(top_perf[TOP_IFU_ARB_WAIT]));
+    // 仲裁器是"LSU 优先"：Icache 的 miss AR 被 LSU 抢走时这里计数（原来判 `!cpu_bus.ARvalid` 恒为 0）
+    perf_ctr u_ic_arb_wait(.clk(clock), .rst_n(rst_n),
+                           .inc(inst_bus.ARvalid && lsu_bus.ARvalid),
+                           .val(top_perf[TOP_IC_ARB_WAIT]));
     perf_ctr u_lsu_rd_wait (.clk(clock), .rst_n(rst_n), .inc(lsu_bus.ARvalid && !cpu_bus.ARvalid),
                             .val(top_perf[TOP_LSU_RD_ARB_WAIT]));
     perf_ctr u_lsu_wr_wait (.clk(clock), .rst_n(rst_n),
@@ -356,8 +368,9 @@ module ysyx_26020061 #(
     end
 
     // 报告时刻的活信号（两条校验要用，见 perf_pkg.sv 的 *_LIVE_* 索引）
-    assign top_perf[TOP_LIVE_IFU_VALID]  = 64'(ifu_valid);
-    assign top_perf[TOP_LIVE_IFU_RREADY] = 64'(inst_bus.Rready);
+    // INFLIGHT = IFU 在 WAIT_RD：三态互斥，`!ifu_valid` 排除 HOLD，`icache_resp_ready`(=ifu_ready) 只在 WAIT_RD 为高
+    assign top_perf[TOP_LIVE_IFU_VALID]    = 64'(ifu_valid);
+    assign top_perf[TOP_LIVE_IFU_INFLIGHT] = 64'(!ifu_valid && icache_resp_ready);
 `endif
 `endif
 

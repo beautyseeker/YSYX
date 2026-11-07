@@ -23,7 +23,7 @@ constexpr int kRegion = 4;
 constexpr int      kInstClass  = 11;
 constexpr int      kHistBucket = 8;   // 延迟直方图桶数（桶 b = b+1 拍，末桶 = ">=8"）
 constexpr int      kHdr        = 2;
-constexpr uint32_t kAbiVersion = 2;   // == PERF_ABI_VERSION（v2 = P2.2 追加 HIST 块）
+constexpr uint32_t kAbiVersion = 3;   // == PERF_ABI_VERSION（v3 = IFU 改测 Icache 握手 + 追加 IC 块）
 
 // 指令分类序号：顺序必须等于 perf_pkg.sv 的 inst_class_e
 constexpr int ICLASS_ALU_R = 0, ICLASS_ALU_I = 1, ICLASS_UPPER = 2, ICLASS_LOAD = 3,
@@ -33,7 +33,7 @@ constexpr int ICLASS_ALU_R = 0, ICLASS_ALU_I = 1, ICLASS_UPPER = 2, ICLASS_LOAD 
 constexpr int HDR_ABI = 0, HDR_NR = 1;
 
 constexpr int IFU_BASE = kHdr;
-constexpr int IFU_AR_STALL = 0, IFU_AR_HS = 1, IFU_R_STALL = 2, IFU_FETCH = 3,
+constexpr int IFU_REQ_STALL = 0, IFU_REQ_HS = 1, IFU_RESP_STALL = 2, IFU_FETCH = 3,
               IFU_HOLD_STALL = 4, IFU_FIRE = 5,
               IFU_RGN_CNT = 6, IFU_RGN_CYC = 6 + kRegion,
               IFU_NR_CNT  = 6 + 2 * kRegion;
@@ -47,24 +47,35 @@ constexpr int LSU_LOAD_CNT = 0, LSU_LOAD_CYC = 1, LSU_AR_STALL = 2, LSU_R_STALL 
 
 constexpr int TOP_BASE = LSU_BASE + LSU_NR_CNT;
 constexpr int TOP_CYCLE = 0, TOP_GAP = 1, TOP_EXU_DONE = 2, TOP_BRANCH_TAKEN = 3,
-              TOP_IFU_ARB_WAIT = 4, TOP_LSU_RD_ARB_WAIT = 5, TOP_LSU_WR_ARB_WAIT = 6,
+              TOP_IC_ARB_WAIT = 4, TOP_LSU_RD_ARB_WAIT = 5, TOP_LSU_WR_ARB_WAIT = 6,
               TOP_CLASS_CNT = 7, TOP_CLASS_CYC = 7 + kInstClass,
-              // 报告时刻的活信号（两条校验要用）
-              TOP_LIVE_IFU_VALID  = 7 + 2 * kInstClass,
-              TOP_LIVE_IFU_RREADY = 8 + 2 * kInstClass,
+              // 报告时刻的活信号：IFU 在 HOLD / 在 WAIT_RD（两条校验要用）
+              TOP_LIVE_IFU_VALID    = 7 + 2 * kInstClass,
+              TOP_LIVE_IFU_INFLIGHT = 8 + 2 * kInstClass,
               TOP_NR_CNT = 9 + 2 * kInstClass;
 
 // HIST（P2.2）：追加在末尾的两段延迟直方图（既有块索引不动，见 §8 的硬规矩）
 constexpr int HIST_BASE      = TOP_BASE + TOP_NR_CNT;
-constexpr int HIST_IFU_FETCH = HIST_BASE;
-constexpr int HIST_LSU_LOAD  = HIST_BASE + kHistBucket;
+constexpr int HIST_IFU_FETCH = HIST_BASE;                    // IFU 请求握手 → 响应握手
+constexpr int HIST_LSU_LOAD  = HIST_BASE + kHistBucket;      // LSU AR 握手 → R 回来
 constexpr int HIST_NR_CNT    = 2 * kHistBucket;
 
-constexpr size_t kExpectedCount = HIST_BASE + HIST_NR_CNT;   // == PERF_NR_CNT
+// IC（v3）：命中/缺失/直通 + 五态分解 + AXI 事务延迟
+// 注意：IC_* 全是**块内序号**，读 flat 时要 `IC_BASE + IC_*`（HIST_* 那几个才是绝对地址）
+constexpr int IC_BASE = HIST_BASE + HIST_NR_CNT;
+constexpr int IC_INST_CNT = 0, IC_HIT_CNT = 1, IC_MISS_CNT = 2, IC_BYPASS_CNT = 3,
+              IC_IDLE_CYC = 4, IC_LOOKUP_CYC = 5, IC_AR_CYC = 6, IC_R_CYC = 7, IC_RESP_CYC = 8,
+              IC_CBL_CYC = 9, IC_HIT_CYC = 10, IC_BYPASS_CYC = 11,   // 拍数按访问类别归属（AMAT 分子）
+              IC_RESP_CBL_CYC = 12, IC_RESP_HIT_CYC = 13,            // RESP 中纯等消费端的拍数（剔除）
+              IC_HIST_AXI = 14,
+              // TMT = 缺失次数 x 缺失代价（miss 等后端的拍数）；追加在块末尾，既有索引不动
+              IC_MISS_STALL_CYC = 14 + kHistBucket, IC_NR_CNT = 15 + kHistBucket;
+
+constexpr size_t kExpectedCount = IC_BASE + IC_NR_CNT;   // == PERF_NR_CNT
 
 // 防线 1/3：编译期自检（同平台内算术自洽）
 static_assert(kHdr == 2, "perf header must be 2 words (perf_pkg.sv PERF_HDR_WORDS)");
-static_assert(kExpectedCount == (kHdr + IFU_NR_CNT + LSU_NR_CNT + TOP_NR_CNT + HIST_NR_CNT),
+static_assert(kExpectedCount == (kHdr + IFU_NR_CNT + LSU_NR_CNT + TOP_NR_CNT + HIST_NR_CNT + IC_NR_CNT),
               "perf block layout drift");
 
 // 描述符表：加指标 = 加一行；报告/JSON 只遍历它（块内数组按 module+名字表生成）
@@ -107,6 +118,7 @@ private:
     u64 ifu(int k) const { return raw_[perfx::IFU_BASE + k]; }
     u64 lsu(int k) const { return raw_[perfx::LSU_BASE + k]; }
     u64 top(int k) const { return raw_[perfx::TOP_BASE + k]; }
+    u64 ic(int k) const  { return raw_[perfx::IC_BASE + k]; }
 
     struct Check { const char *name; bool ok; u64 lhs, rhs; };
     struct Roi   { uint64_t cycle, window; vector<uint64_t> raw; };
@@ -127,7 +139,7 @@ private:
     void print_engine(FILE *fp) const;   // 引擎口径：只看最终快照，不随 ROI 窗口变化
     void json_counters(FILE *fp, const View &v) const;   // {"IFU": {...}, "LSU": {...}, ...}
     void json_region(FILE *fp, const View &v, const char *module, int indent) const;
-    void json_hist(FILE *fp, const View &v, int base, int indent) const;
+    void json_hist(FILE *fp, const View &v, int base, const char *key, int indent) const;
 
     vector<uint64_t> raw_;
     vector<Check>    checks_;

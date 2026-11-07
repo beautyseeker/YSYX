@@ -160,7 +160,7 @@ Verilator 按**命令行顺序**解析文件，`import perf_pkg::*` 出现在 pa
 package perf_pkg;
 
     // ---- 自描述头：C++ 一次读回就校验 ABI 与长度 ----
-    localparam int PERF_ABI_VERSION = 1;   // 增删/重排任何计数器必须 +1，C++ 同步
+    localparam int PERF_ABI_VERSION = 3;   // 增删/重排任何计数器必须 +1，C++ 同步（v2=HIST，v3=IFU 语义+IC）
     localparam int PERF_HDR_WORDS   = 2;   // perf_flat[0]=ABI, perf_flat[1]=PERF_NR_CNT
 
     // ---- 地址区域（从 defs_pkg.sv:109-145 原样迁入；平台差异集中在这一处）----
@@ -192,7 +192,7 @@ package perf_pkg;
 
     // IFU：6 个取指状态 + 区域[计数,周期]
     localparam int IFU_BASE = PERF_HDR_WORDS;
-    localparam int IFU_AR_STALL = 0, IFU_AR_HS = 1, IFU_R_STALL = 2,
+    localparam int IFU_REQ_STALL = 0, IFU_REQ_HS = 1, IFU_RESP_STALL = 2,
                    IFU_FETCH = 3, IFU_HOLD_STALL = 4, IFU_FIRE = 5,
                    IFU_RGN_CNT = 6,                  IFU_RGN_CYC = 6 + PERF_NR_REGION,
                    IFU_NR_CNT  = 6 + 2*PERF_NR_REGION;
@@ -208,15 +208,30 @@ package perf_pkg;
     // TOP：提交级累加 + 末拍活信号
     localparam int TOP_BASE = LSU_BASE + LSU_NR_CNT;
     localparam int TOP_CYCLE = 0, TOP_GAP = 1, TOP_EXU_DONE = 2, TOP_BRANCH_TAKEN = 3,
-                   TOP_IFU_ARB_WAIT = 4, TOP_LSU_RD_ARB_WAIT = 5, TOP_LSU_WR_ARB_WAIT = 6,
+                   TOP_IC_ARB_WAIT = 4, TOP_LSU_RD_ARB_WAIT = 5, TOP_LSU_WR_ARB_WAIT = 6,
                    TOP_CLASS_CNT = 7, TOP_CLASS_CYC = 7 + PERF_NR_ICLASS,
-                   TOP_LIVE_IFU_VALID  = 7 + 2*PERF_NR_ICLASS,
-                   TOP_LIVE_IFU_RREADY = 8 + 2*PERF_NR_ICLASS,
+                   TOP_LIVE_IFU_VALID    = 7 + 2*PERF_NR_ICLASS,
+                   TOP_LIVE_IFU_INFLIGHT = 8 + 2*PERF_NR_ICLASS,
                    TOP_NR_CNT = 9 + 2*PERF_NR_ICLASS;     // 7 + 22 + 2 = 31
 
+    // HIST（v2）：两段延迟直方图，追加在末尾
+    localparam int HIST_BASE = TOP_BASE + TOP_NR_CNT, HIST_NR_BUCKET = 8;
+    localparam int HIST_IFU_FETCH = HIST_BASE, HIST_LSU_LOAD = HIST_BASE + HIST_NR_BUCKET,
+                   HIST_NR_CNT = 2 * HIST_NR_BUCKET;
+
+    // IC（v3）：命中/缺失/直通 + 五态 + 访问类别拍数 + AXI 事务直方图（桶在主块内，不与 HIST 块混放）
+    localparam int IC_BASE = HIST_BASE + HIST_NR_CNT;
+    localparam int IC_INST_CNT = 0, IC_HIT_CNT = 1, IC_MISS_CNT = 2, IC_BYPASS_CNT = 3,
+                   IC_IDLE_CYC = 4, IC_LOOKUP_CYC = 5, IC_AR_CYC = 6, IC_R_CYC = 7, IC_RESP_CYC = 8,
+                   IC_CBL_CYC = 9, IC_HIT_CYC = 10, IC_BYPASS_CYC = 11,          // 拍数按访问类别归属
+                   IC_RESP_CBL_CYC = 12, IC_RESP_HIT_CYC = 13,                   // RESP 中纯等消费端
+                   IC_HIST_AXI = 14,
+                   IC_MISS_STALL_CYC = 14 + HIST_NR_BUCKET,                      // TMT：miss 等后端
+                   IC_NR_CNT = 15 + HIST_NR_BUCKET;
+
     // 以后每加一块：Xxx_BASE = 上一块基址 + 上一块大小
-    localparam int PERF_NR_CNT = TOP_BASE + TOP_NR_CNT;
-    // npc: 2 + 14 + 24 + 31 = 71    SoC: 2 + 22 + 40 + 31 = 95
+    localparam int PERF_NR_CNT = IC_BASE + IC_NR_CNT;
+    // npc: 2 + 14 + 24 + 31 + 16 + 23 = 110    SoC: 2 + 22 + 40 + 31 + 16 + 23 = 134
 endpackage
 `endif
 ```
@@ -226,10 +241,11 @@ endpackage
 - **不用 packed struct**：packed struct **不能含 unpacked array**（区域是数组），而边界最终要的
   正是一个可整块拷贝的数值数组；`logic [63:0] x [N]`（unpacked）已被现有 `gpr[]` 证明可被
   `public_flat_rd` + `DUT_TOP_SIG(...).size()` 读取。
-- **`TOP_LIVE_IFU_VALID` / `TOP_LIVE_IFU_RREADY`**：现有两条校验
-  （`IFU fetch == fire + inst in HOLD`、`IFU AR hs == fetch + fetch in flight`，见
-  `ysyx_26020061.sv:424,426`）用的是**报告时刻的活信号** `ifu_valid` / `ifu_bus.Rready`。
-  要搬到 C++，就必须把这两个 0/1 也当成一个字导出来。
+- **`TOP_LIVE_IFU_VALID` / `TOP_LIVE_IFU_INFLIGHT`**：现有两条校验
+  （`IFU fetch == fire + inst in HOLD`、`IFU req hs == fetch + fetch in flight`，见
+  `ysyx_26020061.sv`）用的是**报告时刻的活信号** `ifu_valid` / "IFU 是否在等响应"。
+  要搬到 C++，就必须把这两个 0/1 也当成一个字导出来。v3 起 `INFLIGHT = !ifu_valid && !icache_resp_ready`
+  （三态互斥 ⇒ 等价于 `current == WAIT_RD`），不再借用 `inst_bus.Rready`（那是 Icache 自己的 AXI 口）。
 
 ### 4.2 计数原语 `npc/vsrc/core/perf_ctr.sv`
 
@@ -252,8 +268,8 @@ endmodule
 效果：**加一个计数器 = 一行实例化**，"怎么扩展"从"读 200 行 `final`"变成"抄一行"：
 
 ```systemverilog
-perf_ctr u_ar_stall (.clk, .rst_n, .inc(current == IDLE && !bus.ARready),
-                     .val(perf_blk[perf_pkg::IFU_AR_STALL]));
+perf_ctr u_req_stall(.clk, .rst_n, .inc(current == IDLE && !icache_req_ready),
+                      .val(perf_blk[perf_pkg::IFU_REQ_STALL]));
 ```
 
 > 备选（若嫌例化噪音）：宏 `PERF_COUNT(idx, inc)` 展开成局部 `logic` + `always_ff`。
@@ -425,9 +441,9 @@ private:
 namespace perfx {
 const Desc kDescs[] = {
   // module  name              unit      idx
-  {"IFU", "ar_stall",          "cycles", IFU_BASE + IFU_AR_STALL},
-  {"IFU", "ar_hs",             "cycles", IFU_BASE + IFU_AR_HS},
-  {"IFU", "r_stall",           "cycles", IFU_BASE + IFU_R_STALL},
+  {"IFU", "req_stall",         "cycles", IFU_BASE + IFU_REQ_STALL},
+  {"IFU", "req_hs",            "cycles", IFU_BASE + IFU_REQ_HS},
+  {"IFU", "resp_stall",        "cycles", IFU_BASE + IFU_RESP_STALL},
   {"IFU", "fetch",             "cycles", IFU_BASE + IFU_FETCH},
   {"IFU", "hold_stall",        "cycles", IFU_BASE + IFU_HOLD_STALL},
   {"IFU", "fire",              "count",  IFU_BASE + IFU_FIRE},
@@ -439,11 +455,12 @@ const Desc kDescs[] = {
   {"LSU", "store_cycle",       "cycles", LSU_BASE + LSU_STORE_CYC},
   {"LSU", "aw_w_cycle",        "cycles", LSU_BASE + LSU_AW_W_CYC},
   {"LSU", "b_stall",           "cycles", LSU_BASE + LSU_B_STALL},
+  {"IC",  "inst_cnt",          "count",  IC_BASE + IC_INST_CNT},   // 其余 IC 行同理
   {"TOP", "cycle",             "cycles", TOP_BASE + TOP_CYCLE},
   {"TOP", "gap",               "cycles", TOP_BASE + TOP_GAP},
   {"TOP", "exu_done",          "count",  TOP_BASE + TOP_EXU_DONE},
   {"TOP", "branch_taken",      "count",  TOP_BASE + TOP_BRANCH_TAKEN},
-  {"TOP", "ifu_arb_wait",      "cycles", TOP_BASE + TOP_IFU_ARB_WAIT},
+  {"TOP", "ic_arb_wait",       "cycles", TOP_BASE + TOP_IC_ARB_WAIT},
   {"TOP", "lsu_rd_arb_wait",   "cycles", TOP_BASE + TOP_LSU_RD_ARB_WAIT},
   {"TOP", "lsu_wr_arb_wait",   "cycles", TOP_BASE + TOP_LSU_WR_ARB_WAIT},
 };
@@ -472,7 +489,7 @@ constexpr int kRegion = 4;
 constexpr int kInstClass = 11;
 constexpr int kHdr       = 2;
 constexpr int IFU_BASE = kHdr;
-constexpr int IFU_AR_STALL = 0, /* ... 与 perf_pkg.sv 逐字对应 ... */
+constexpr int IFU_REQ_STALL = 0, /* ... 与 perf_pkg.sv 逐字对应 ... */
 constexpr int IFU_NR_CNT = 6 + 2*kRegion;
 constexpr int LSU_BASE = IFU_BASE + IFU_NR_CNT;
 constexpr int LSU_NR_CNT = 8 + 4*kRegion;
@@ -606,10 +623,33 @@ JSON 里的 `"..."` 省略项必须真写出来（这里为篇幅省略）——
 | ROI 序列 | `series: [{cycle, window, cycles, insts, ipc, cpi, IFU:{…,hist_fetch_*}, LSU:{…,hist_load_*}}]` | `PERF_SNAP=<n>`（>0）时才有；每项是**相对上一窗的增量**，`cycle` 单调递增。默认 `PERF_SNAP=0` → **整个 `series` 键不出现**，schema 与 P1 完全一致（§12 风险 9） |
 | 引擎口径 | `derived.engine` | 提交级（引擎侧）与 RTL `fire` 并列给数、**明确标注不同源**（§3.4：差 3 条 / 十几个拍），脚本不要把它当同一口径做减法 |
 
+**v3 订正（IFU 下游改成 Icache；块级只追加 IC）**：
+
+| 增项 | 键 | 说明 |
+|---|---|---|
+| IFU 语义 | `counters.IFU.req_stall / req_hs / resp_stall`（原名 `ar_stall / ar_hs / r_stall`） | 六态不变、值不变，测的是 **IFU↔Icache 握手**；`hist_fetch` 口径变成 **REQ 握手 → RESP 握手**（含 Icache 命中/缺失），文本行标 `REQ->RESP` |
+| IC 块 | `counters.IC.{inst,hit,miss,bypass}_cnt`、`{idle,lookup,ar,r}_cyc`… | 五态 `idle+lookup+ar+r+resp == cycles`；`inst == hit+miss+bypass`；`lookup == hit+miss`；`ar_cyc/r_cyc - (miss+bypass)` = 两段等待拍数 |
+| IC 直方图 | `counters.IC.hist_axi_b1..b7/ge8` | 每条 **AXI 事务**（miss + bypass）从 AR 握手到 R 握手的拍数；`Σ桶 == miss + bypass`（bypass 也走后端，故不能只算 miss） |
+| IC 在 ROI 里 | `series[].IC:{…,hist_axi_*}` | 与 `IFU`/`LSU` 同级，窗口增量 |
+| 派生 | `derived.ic_arb_wait / ic_hit_rate / ic_cbl_share / ic_tmt / ic_tmt_per_kinst / ic_ar_wait / ic_r_wait` | 删掉 `ifu_arb_wait / ifu_down_wait`（IFU 侧现在自己就能拆干净）；`ic_arb_wait` 是**仲裁器被 LSU 抢走**的拍数（`inst_bus.ARvalid && lsu_bus.ARvalid`）；`ic_cbl_share` = 可缓存访问占比（分母**全部取指**，AMAT 只覆盖这一撮） |
+| IC-AMAT | `derived.ic_amat / ic_hit_lat / ic_miss_penalty` | **延迟口径**：`amat = hit_lat + miss_rate x miss_pen`；分子 = `cbl_cyc - resp_cbl_cyc + 可缓存访问数`（剔掉 RESP 里等消费端的拍数、每访问只留 1 拍交付），`hit_lat`/`miss_lat` 同式拆分。`bypass` 不参与；`miss == 0` 时 `miss_penalty` 记 0（不记负数）；有 miss 时 `miss_penalty` 直接取 `TMT / miss`，故上式**严格恒等** |
+| IC-TMT | `counters.IC.tmt_cyc`、`derived.ic_tmt / ic_tmt_per_kinst` | TMT（Total Miss Time）= 缺失次数 x 缺失代价 = miss 在 `AXI_REQ`/`AXI_RESP` 等后端的拍数：命中走 `LOOKUP->RESP`、缺失多走这两态，差值即"缺失多等的拍"。DSE 里用它替代 IPC 看趋势（`ic_tmt_per_kinst` 消掉程序长度差异）；**只覆盖 miss**，`bypass` 的 AXI 等待不算（那是没得选的路，不是可优化项） |
+
 ### 6.3 校验与退出码
 
 - 12 条恒等式**原样搬到 `Perf::run_checks()`**，顺序与名字不变（P0 的文本保真要求）；
-  P2 在末尾**追加 2 条**直方图守恒（校验 13/14）→ **共 14 条**。
+  P2 在末尾**追加 2 条**直方图守恒（校验 13/14）；v3 再追加 6 条 IC 块检查组、v3.1 追加 TMT 一条 → **共 21 条**：
+  15 `IC 五态 == 总周期`、16 `IC inst == hit+miss+bypass`、17 `IC lookup == hit+miss`、
+  18 `IC hist == AXI 事务数（miss+bypass）`、19 `IFU req hs == IC inst`（跨模块，同一次握手两侧各记一次）、
+  20 `IC 可缓存 + 直通拍数 == 忙态拍数`（同一批拍的两种分法必须对得上）、
+  21 `IC miss 拍数 == miss x 2 + TMT + miss 的 RESP 等消费端拍数`（TMT 把 miss 段再切一刀，必须与 20 相容）。
+- **AMAT 口径**（v3）：`AMAT = hit_lat + miss_rate x miss_pen`，分母 = 可缓存访问数（`hit+miss`，**bypass 不进**）；
+  分子 = `cbl_cyc - resp_cbl_cyc + 可缓存访问数`：`RESP` 里等 IFU/IDU 收走的拍数不算访问延迟，剔除后每访问再加回 1 拍交付
+  （`RESP` 正常只剩交付那一拍时，分子退化为 `cbl_cyc`）。`IFU` 的 `hold_stall` 因此不再污染 AMAT，
+  而 `resp_cbl_cyc` 本身成了"下游反压有多重"的观测量。
+- **TMT 口径**（v3.1）：`TMT = miss 次数 x 缺失代价`，RTL 直接数 miss 在 `AXI_REQ`/`AXI_RESP` 的拍数
+  （`IC_MISS_STALL_CYC`），不用事后拿平均缺失代价去估；`ic_tmt_per_kinst = 1000 x TMT / insts` 是 DSE 里
+  替代 IPC 的趋势指标（§6.2 派生表）。`bypass` 的 AXI 等待不计入——它没有命中路径可比，不构成"缺失代价"。
 - `run_checks()` **只算不打印**：文本报告、JSON 的 `"checks"`、退出码三处共用同一份判定。
 - 全 PASS 才 ok；P0 照旧只打印、**退出码不变**；P1 起 `PERF_CHECK_EXIT=1` 时失败 → 非 0（冒烟 T8 双向验过：
   注入一条失败 → 带开关 rc=1、不带开关 rc=0）。
@@ -770,7 +810,21 @@ JSON 能被 `python3 -m json.tool` 解析；`PERF_DETAIL=0` 能在 10 行内给�
 | P2.3 绘图脚本 | ⏳ **未做**：JSON 已是绘图所需形状（`totals/series/counters.hist_*`），脚本随时可加；本阶段没做，避免夹带未验收的新工具 | — |
 | P2.4 口径归一 | ⏳ **未做**：引擎与 RTL 仍差 3 条（新镜像 `commits 1360` vs `rtl_fire 1363`）；已把它并排写进 `derived.engine` 并标注"不同源"，**做归一必须先显式重基线** | `derived.engine` 字段 |
 | 冒烟 | ✓ `PASS=15 FAIL=0`（T6/T2/T7/T8 + npc 6 例 + SoC 5 例；SoC 的 crc32 仍按 P0 记录排除） | `bash simenv/tests/run_smoke.sh --build`（`/tmp/smoke.log`） |
-| 三处 `make` | ✓ 均 0 warning：`build/npc`(PERF=1)、`build/SoC`(PERF=1)、`build/npc-noperf-itrace-diff`(PERF=0/ITRACE=1/DIFFTEST=1) | `grep -ci warning` 全为 0 |
+| 三处 `make` | ✓ 均 0 warning：`build/npc`(PERF=1)、`build/SoC`(PERF=1)、`build/npc-noperf`(PERF=0) | `grep -ci warning` 全为 0 |
+
+**v3 完成记录（2026-10-23，IFU 下游改成 Icache）**
+
+| 验收项 | 结果 | 证据 |
+|---|---|---|
+| ABI | ✓ `abi=3`；`PERF_NR_CNT` npc **110** / SoC **134**（IC 块 +23 = 15 标量 + 8 桶） | `raw counters (flat ABI, abi=3, n=110 / n=134)` |
+| IFU 语义 | ✓ 六态值不变，只把 `bus.ARready/bus.Rvalid` 换成 `icache_req_ready/icache_resp_valid`（原写法是**死引用**，`PERF=1` 根本编不过）；`TOP_IFU_ARB_WAIT` 判定由 `inst_bus.ARvalid && !cpu_bus.ARvalid`（恒 0）改为 `inst_bus.ARvalid && lsu_bus.ARvalid`，索引名改 `TOP_IC_ARB_WAIT` | `IFU.sv:88-99`、`ysyx_26020061.sv:337` |
+| 恒等式 | ✓ npc dummy / SoC dummy 均 **20 PASS / 0 FAIL**（含新增 15~20） | `/tmp/new_npc.perf`、`/tmp/new_soc.perf` |
+| IFU↔IC 握手 | ✓ `ifu_ready` 由 `IDLE` 改 `WAIT_RD`（原写法让 Icache 在 `RESP` 空等 2 拍）：`resp_cyc` 变成 **1 拍/访问**（npc 558/559、SoC 19615/19615）；`IFU req_stall` 19615 → **0**；SoC dummy cycles 1216804 → **1198345**（-1.5%）、CPI 62.03 → **61.09** | `---- IFU ----` / `---- IC ----` 段 |
+| IC 口径自检 | ✓ npc：`inst 559 = bypass 559`（PC 在 0x8000_0000，`cacheable` 只认 0x2/0x3 ⇒ **全直通**，hit/miss 必然 0）；SoC：`lookup 1092 = hit 1065 + miss 27`，`Σ桶 18551 = miss + bypass` | 两处 `---- IC ----` 段 |
+| 负向 | ✓ `kAbiVersion` 回退成 2 再跑 → `perf ABI mismatch: RTL(abi=3,n=104) vs C++(abi=2,n=104)` + `Assert` abort（rc=134） | `/tmp/perf_neg.log` |
+| JSON | ✓ `counters.IC.hist_axi` 在、`series[].IC.hist_axi_*` 逐窗递增、`derived.ic_*` 十键齐（含 AMAT 三分量 + `ic_cbl_share` + `ic_tmt/ic_tmt_per_kinst`） | `PERF_JSON=1 PERF_SNAP=250` 后用 `json.load` 读回 |
+| TMT | ✓ npc 全直通 → `TMT 0`、`ic_tmt 0`；SoC dummy / microbench 的 `TMT == miss x miss-pen`（microbench：`30672 = 27 x 1136.00`），恒等式 21 PASS | `/tmp/new_soc.perf`、`/tmp/new_mb.perf` |
+| 冒烟 T8 | ✓ 断言条数 14 → **21**（`run_smoke.sh`），`abi` 断言仍 3（TMT 追加在块末尾、既有索引未动），series 结构断言加 `IC` | `simenv/tests/run_smoke.sh` |
 
 
 ---

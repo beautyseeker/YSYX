@@ -148,7 +148,7 @@ t7_check() {
 }
 
 # T8（P1/P2 验收）：性能产物必须"给人看 + 给机器读"两用，且恒等式一条不挂。
-# 用 npc/dummy 一条镜像（最快）覆盖四件事：① 文本 14 条恒等式全 PASS；② JSON 可解析且键齐；
+# 用 npc/dummy 一条镜像（最快）覆盖四件事：① 文本 21 条恒等式全 PASS；② JSON 可解析且键齐；
 # ③ PERF_SNAP=0 时没有 series（= P1 schema 完全一致）；④ 有 SNAP 时 series 逐窗递增且校验仍全 PASS。
 t8_check() {
   local img="$CPU_BIN_DIR/dummy-riscv32e-npc.bin" bin="$BIN_NPC"
@@ -165,7 +165,7 @@ t8_check() {
   local np nf
   np="$(grep -c '^  \[PASS\]' "$npf" 2>/dev/null || true)"
   nf="$(grep -c '^  \[FAIL\]' "$npf" 2>/dev/null || true)"
-  [ "$np" = 14 ] && [ "$nf" = 0 ] || bad="$bad 恒等式应 14 PASS / 0 FAIL，实际 $np / $nf;"
+  [ "$np" = 21 ] && [ "$nf" = 0 ] || bad="$bad 恒等式应 21 PASS / 0 FAIL，实际 $np / $nf;"
   [ "$rc1" = 0 ] || bad="$bad 常规运行退出码 $rc1（应为 0）;"
 
   if ! python3 - "$npf.json" "$spf.json" >"$TMP/t8-json.log" 2>&1 <<'PY'
@@ -176,10 +176,12 @@ err = []
 for k in ("abi", "isa", "platform", "program", "totals", "counters", "instruction_mix", "derived", "checks"):
     if k not in a:
         err.append("缺键 " + k)
-if a.get("abi") != 2:
-    err.append("abi 不是 2")
-if len(a["checks"]) != 14 or not all(c["ok"] for c in a["checks"]):
-    err.append("默认 JSON 的 checks 不是 14 条全 ok")
+if a.get("abi") != 3:
+    err.append("abi 不是 3")
+if "ic_tmt" not in a["derived"] or "ic_tmt_per_kinst" not in a["derived"]:
+    err.append("derived 缺 ic_tmt / ic_tmt_per_kinst")
+if len(a["checks"]) != 21 or not all(c["ok"] for c in a["checks"]):
+    err.append("默认 JSON 的 checks 不是 21 条全 ok")
 if "series" in a:
     err.append("PERF_SNAP=0 仍写了 series")
 s = b.get("series")
@@ -188,9 +190,10 @@ if not s or len(s) < 2:
 else:
     if s[-1]["cycle"] <= s[-2]["cycle"]:
         err.append("series 的 cycle 未递增")
-    if "counters" in s[-1] or "IFU" not in s[-1] or "hist_fetch_b1" not in s[-1]["IFU"]:
-        err.append("series 项的结构不是 {cycle,window,cycles,insts,ipc,cpi,IFU,LSU}")
-if len(b["checks"]) != 14 or not all(c["ok"] for c in b["checks"]):
+    if ("counters" in s[-1] or "IFU" not in s[-1] or "hist_fetch_b1" not in s[-1]["IFU"]
+            or "LSU" not in s[-1] or "IC" not in s[-1] or "hist_axi_b1" not in s[-1]["IC"]):
+        err.append("series 项的结构不是 {cycle,window,cycles,insts,ipc,cpi,IFU,LSU,IC}")
+if len(b["checks"]) != 21 or not all(c["ok"] for c in b["checks"]):
     err.append("SNAP 运行下 checks 有 FAIL")
 print("; ".join(err) if err else "ok")
 sys.exit(1 if err else 0)
@@ -202,7 +205,7 @@ PY
     echo "[FAIL] T8: 性能报告/JSON 契约不满足：$bad"
     fail=$((fail + 1))
   else
-    echo "[PASS] T8: 文本 14 条恒等式全 PASS；JSON 键齐（PERF_SNAP=0 无 series）；SNAP=250 的 series 逐窗递增；PERF_CHECK_EXIT=1 → rc=0"
+    echo "[PASS] T8: 文本 21 条恒等式全 PASS；JSON 键齐（PERF_SNAP=0 无 series）；SNAP=250 的 series 逐窗递增；PERF_CHECK_EXIT=1 → rc=0"
     pass=$((pass + 1))
   fi
 }
