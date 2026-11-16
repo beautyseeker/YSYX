@@ -6,10 +6,10 @@ import perf_pkg::*;
 `endif
 
 module Icache #(
-    parameter SIZE = 4,
-    parameter CNT  = 16,  // Cache 总行数
-    parameter XLEN = 32,
-    parameter WAYS = 1   // 相联度：默认直接映射
+    parameter SIZE = 4,     // Cache块大小
+    parameter LINES  = 16,  // Cache总块数
+    parameter XLEN = 32,  // 总线位宽
+    parameter WAYS = 1   // 相联度：WAYS=1默认直接映射, WAYS=LINES为全相连
 )
 (
     input  logic              clk,
@@ -38,7 +38,7 @@ module Icache #(
     // 1. Cache 参数
     // =========================================================
 
-    localparam SETS       = CNT / WAYS;
+    localparam SETS       = LINES / WAYS;
     localparam OFFSET_BITS = $clog2(SIZE);
     localparam INDEX_BITS  = (SETS <= 1) ? 0 : $clog2(SETS);
     localparam TAG_BITS    = XLEN - OFFSET_BITS - INDEX_BITS;
@@ -88,9 +88,15 @@ module Icache #(
         end
     endgenerate
 
-    // 仅 MROM 和 Flash 可缓存
+    // 保留原有 0x2/0x3 窗口，并缓存 SoC 的 128 MiB SDRAM。
+    // 请求分类与回填必须使用同一地址规则。
+    function automatic logic is_cacheable(input logic [XLEN-1:0] a);
+        return (a[31:28] == 4'h2) || (a[31:28] == 4'h3) ||
+               ((a >= 32'ha000_0000) && (a < 32'ha800_0000));
+    endfunction
+
     logic cacheable;
-    assign cacheable = (addr[31:28] == 4'h2) || (addr[31:28] == 4'h3);
+    assign cacheable = is_cacheable(addr);
 
     // =========================================================
     // 4. 组内并行查找逻辑
@@ -275,8 +281,7 @@ module Icache #(
                         inst_r <= bus.Rdata;
 
                         // 旁路访问不进行 Cache 回填
-                        if ((addr_r[31:28] == 4'h2) ||
-                            (addr_r[31:28] == 4'h3)) begin
+                        if (is_cacheable(addr_r)) begin
 
                             // 回填到选定的组和 Way
                             cache[idx_r][victim_way_r].valid <= 1'b1;
@@ -314,6 +319,30 @@ module Icache #(
     assign cache_ready = (current == IDLE);
     assign inst_valid  = (current == RESP);
     assign inst        = inst_r;
+
+`ifdef VERILATOR
+    // Complete request stream for cachesim; independent of PERF/ITRACE rings.
+    // Capture the actual accepted request, including ebreak and unretired fetches.
+    integer pc_trace_fd = 0;
+    string pc_trace_path;
+    initial begin
+        if ($value$plusargs("icache_trace=%s", pc_trace_path)) begin
+            pc_trace_fd = $fopen(pc_trace_path, "w");
+            if (pc_trace_fd == 0)
+                $fatal(1, "cannot open icache trace: %s", pc_trace_path);
+            $fdisplay(pc_trace_fd,
+                "# icache block_size=%0d lines=%0d ways=%0d policy=rr cacheable=soc",
+                SIZE, LINES, WAYS);
+        end
+    end
+    always @(posedge clk) begin
+        if (rst_n && pc_trace_fd != 0 && addr_valid && cache_ready)
+            $fdisplay(pc_trace_fd, "%08x", addr);
+    end
+    final begin
+        if (pc_trace_fd != 0) $fclose(pc_trace_fd);
+    end
+`endif
 
     // =========================================================
     // 9. AXI 读通道

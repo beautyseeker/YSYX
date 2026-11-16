@@ -3,6 +3,7 @@ module Icache_formal #(
     parameter int          CNT       = 32,          // 与 ysyx_26020061 里的例化一致
     parameter int          MEM_IDX_W = 10,          // 1K 字存储空间：32 个 set × 32 个 tag 别名
     parameter logic [19:0] ADDR_HI   = 20'h3_0000,  // 可缓存窗口 0x3000_0000（MROM/Flash 区）
+    parameter logic [19:0] ADDR_HI_SDRAM = 20'ha_0000, // 可缓存 SDRAM 窗口
     parameter logic [19:0] ADDR_HI_BYPASS = 20'h8_0000  // 不可缓存窗口 0x8000_0000（NPC 实际取指区）
 ) (
     input logic        clk,
@@ -36,7 +37,7 @@ module Icache_formal #(
     logic        cache_ready, inst_valid;
     logic [31:0] inst;
 
-    Icache #(.BYTES(4), .CNT(CNT), .XLEN(32)) dut (
+    Icache #(.SIZE(4), .LINES(CNT), .XLEN(32)) dut (
         .clk        (clk),
         .rst_n      (rst_n),
         .addr_valid (req_valid),
@@ -131,9 +132,10 @@ module Icache_formal #(
             // Icache 是只读的：写通道必须始终沉默
             assert (!axi.AWvalid && !axi.Wvalid);
 
-            // 地址窗口与对齐约束：只遍历 0x3000_0000（可缓存）与 0x8000_0000（bypass）两段，
+            // 地址窗口与对齐约束：遍历 Flash、SDRAM（可缓存）与 PSRAM（bypass），
             // 段内地址全自由；窗口只取一段连续空间是为了让"同一块存储器"不被别名掩盖
-            assume (req_addr[31:12] == ADDR_HI || req_addr[31:12] == ADDR_HI_BYPASS);
+            assume (req_addr[31:12] == ADDR_HI || req_addr[31:12] == ADDR_HI_SDRAM ||
+                    req_addr[31:12] == ADDR_HI_BYPASS);
             assume (req_addr[1:0] == 2'b00);
         end
     end
@@ -143,12 +145,20 @@ module Icache_formal #(
     always_ff @(posedge clk) resp_done_d <= rst_n && inst_valid && resp_ready;
 
     // 请求地址是否落在可缓存区（与 DUT 的 cacheable 判据一致；取指当拍判断）
-    wire req_cacheable = (req_addr[31:28] == 4'h2) | (req_addr[31:28] == 4'h3);
+    wire req_sdram = (req_addr >= 32'ha000_0000) && (req_addr < 32'ha800_0000);
+    wire req_cacheable = (req_addr[31:28] == 4'h2) || (req_addr[31:28] == 4'h3) || req_sdram;
+    logic req_sdram_r;
+    always_ff @(posedge clk) begin
+        if (!rst_n) req_sdram_r <= 1'b0;
+        else if (req_accept) req_sdram_r <= req_sdram;
+    end
 
     always_ff @(posedge clk) begin
         if (rst_n) begin
             cover_hit        : cover (inst_valid && !miss_inflight);  // 命中取指
             cover_miss       : cover (inst_valid &&  miss_inflight);  // 缺失取指
+            cover_sdram_hit  : cover (inst_valid && !miss_inflight && req_sdram_r);
+            cover_sdram_miss : cover (inst_valid &&  miss_inflight && req_sdram_r);
             cover_bypass     : cover (req_accept && !req_cacheable);  // 不可缓存取指（bypass）
             cover_axi_stall  : cover (miss_inflight && !axi.ARready); // AR 被拖住
             cover_resp_stall : cover (inst_valid && !resp_ready);     // 上游不接收

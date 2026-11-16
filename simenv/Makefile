@@ -254,6 +254,8 @@ SIM_ARGS += $(if $(DIFF_SO),$(if $(wildcard $(DIFF_SO)),--diff=$(DIFF_SO),),)
 SIM_ARGS += $(if $(filter 1,$(BATCH)),--batch,)
 # npc 平台 RAM 在 AR/AW 握手后额外等待的周期数 模拟访存延迟（默认 0）
 SIM_ARGS += $(if $(MEM_LATENCY),+mem_latency=$(MEM_LATENCY),)
+SIM_ARGS += $(if $(ICACHE_TRACE),+icache_trace=$(ICACHE_TRACE),)
+SIM_ARGS += $(if $(PERF_JSON),PERF_JSON=$(PERF_JSON),)
 
 sim run: $(SIM_BIN)
 	$(call git_commit,"sim RTL")

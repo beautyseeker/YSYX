@@ -820,7 +820,7 @@ JSON 能被 `python3 -m json.tool` 解析；`PERF_DETAIL=0` 能在 10 行内给�
 | IFU 语义 | ✓ 六态值不变，只把 `bus.ARready/bus.Rvalid` 换成 `icache_req_ready/icache_resp_valid`（原写法是**死引用**，`PERF=1` 根本编不过）；`TOP_IFU_ARB_WAIT` 判定由 `inst_bus.ARvalid && !cpu_bus.ARvalid`（恒 0）改为 `inst_bus.ARvalid && lsu_bus.ARvalid`，索引名改 `TOP_IC_ARB_WAIT` | `IFU.sv:88-99`、`ysyx_26020061.sv:337` |
 | 恒等式 | ✓ npc dummy / SoC dummy 均 **20 PASS / 0 FAIL**（含新增 15~20） | `/tmp/new_npc.perf`、`/tmp/new_soc.perf` |
 | IFU↔IC 握手 | ✓ `ifu_ready` 由 `IDLE` 改 `WAIT_RD`（原写法让 Icache 在 `RESP` 空等 2 拍）：`resp_cyc` 变成 **1 拍/访问**（npc 558/559、SoC 19615/19615）；`IFU req_stall` 19615 → **0**；SoC dummy cycles 1216804 → **1198345**（-1.5%）、CPI 62.03 → **61.09** | `---- IFU ----` / `---- IC ----` 段 |
-| IC 口径自检 | ✓ npc：`inst 559 = bypass 559`（PC 在 0x8000_0000，`cacheable` 只认 0x2/0x3 ⇒ **全直通**，hit/miss 必然 0）；SoC：`lookup 1092 = hit 1065 + miss 27`，`Σ桶 18551 = miss + bypass` | 两处 `---- IC ----` 段 |
+| IC 口径自检 | ✓ npc：`inst 559 = bypass 559`（PC 在 0x8000_0000，当时 `cacheable` 只认 0x2/0x3 ⇒ **全直通**，hit/miss 必然 0）；SoC：`lookup 1092 = hit 1065 + miss 27`，`Σ桶 18551 = miss + bypass` | 两处 `---- IC ----` 段 |
 | 负向 | ✓ `kAbiVersion` 回退成 2 再跑 → `perf ABI mismatch: RTL(abi=3,n=104) vs C++(abi=2,n=104)` + `Assert` abort（rc=134） | `/tmp/perf_neg.log` |
 | JSON | ✓ `counters.IC.hist_axi` 在、`series[].IC.hist_axi_*` 逐窗递增、`derived.ic_*` 十键齐（含 AMAT 三分量 + `ic_cbl_share` + `ic_tmt/ic_tmt_per_kinst`） | `PERF_JSON=1 PERF_SNAP=250` 后用 `json.load` 读回 |
 | TMT | ✓ npc 全直通 → `TMT 0`、`ic_tmt 0`；SoC dummy / microbench 的 `TMT == miss x miss-pen`（microbench：`30672 = 27 x 1136.00`），恒等式 21 PASS | `/tmp/new_soc.perf`、`/tmp/new_mb.perf` |

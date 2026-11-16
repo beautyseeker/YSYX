@@ -165,7 +165,7 @@ module ysyx_26020061 #(
 
     assign fire = ifu_valid && idu_ready;
 
-    Icache #(.SIZE(4), .CNT(32), .XLEN(DATA_WIDTH)) icache (
+    Icache #(.SIZE(4), .LINES(32), .XLEN(DATA_WIDTH)) icache (
         .clk(clock), .rst_n(rst_n),
         .addr_valid(icache_req_valid),
         .addr(icache_req_addr),

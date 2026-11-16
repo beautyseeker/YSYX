@@ -200,6 +200,9 @@ SMOKE_SLOW=1 bash simenv/tests/run_smoke.sh       # 再追加 SoC 的 amtest（�
 | P1 | Perf 数据驱动：描述符报告 + `PERF_DETAIL` / JSON（`PERF_JSON`）/ `PerfObserver` / `PERF_CHECK_EXIT` + 冒烟 T8；文本一次**显式重基线**（同一镜像数值逐位不变） | ✅ 见 [docs/Perf_design.md](docs/Perf_design.md) §11 P1 |
 | P2 | Perf 增值：ROI 快照（`PERF_SNAP` → JSON `series` 逐窗增量）+ 延迟直方图（ABI v2，IFU/LSU 各 8 桶，校验 13/14）；绘图脚本 P2.3 未做 | ✅（P2.1/P2.2）见 [docs/Perf_design.md](docs/Perf_design.md) §11 P2 |
 
+Cache DSE / 性能 DiffTest：参见 [cachesim 使用说明](../npc/cachesim/README.md)。
+`ICACHE_TRACE=<path>` 导出完整取指请求 PC，`PERF_JSON=1` 导出可供对比的性能计数器。
+
 ## 三条红线（改代码前先看）
 
 1. **引擎不认识平台与功能**：`src/core/`、`src/Simulator.cpp` 里不许出现 Verilator 类型、层次化信号路径、`#if SIM_<功能>`（编译期开关只允许出现在 `src/platform/*`、各功能自己的实现文件、`src/core/observers.cpp`；trace 的开关同样只在 `core/Trace.hpp` 与各观察者里读）。
