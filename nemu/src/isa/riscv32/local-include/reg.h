@@ -27,7 +27,9 @@ static inline int check_reg_idx(int idx) {
 
 #define CSRRS(imm, v, old_ptr) do { \
   word_t *p = NULL; \
-  switch (imm) { \
+  switch ((imm) & 0xfff) { \
+    case 0xf11: Assert((v) == 0, "mvendorid is read-only"); *old_ptr = 0x79737978; break; \
+    case 0xf12: Assert((v) == 0, "marchid is read-only"); *old_ptr = 26020061; break; \
     case 0x180: p = &(cpu.csr.satp); break; \
     case 0x300: p = &(cpu.csr.mstatus); break; \
     case 0x305: p = &(cpu.csr.mtvec);   break; \
@@ -35,13 +37,12 @@ static inline int check_reg_idx(int idx) {
     case 0x342: p = &(cpu.csr.mcause);  break; \
     default: panic("unsupported csr addr = 0x%03x", imm); \
   } \
-  *old_ptr = *p; \
-  *p |= v; \
+  if (p) { *old_ptr = *p; *p |= v; } \
 } while (0)
 
 #define CSRRW(imm, v, old_ptr) do { \
   word_t *p = NULL; \
-  switch (imm) { \
+  switch ((imm) & 0xfff) { \
     case 0x180: p = &(cpu.csr.satp); break; \
     case 0x300: p = &(cpu.csr.mstatus); break; \
     case 0x305: p = &(cpu.csr.mtvec);   break; \
@@ -55,7 +56,7 @@ static inline int check_reg_idx(int idx) {
 
 #define CSRRC(imm, v, old_ptr) do { \
   word_t *p = NULL; \
-  switch (imm) { \
+  switch ((imm) & 0xfff) { \
     case 0x180: p = &(cpu.csr.satp); break; \
     case 0x300: p = &(cpu.csr.mstatus); break; \
     case 0x305: p = &(cpu.csr.mtvec);   break; \

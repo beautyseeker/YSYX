@@ -1,5 +1,9 @@
 # NEMU
 
+This workspace also supports `--pc-trace=FILE` and an opt-in `--soc` functional
+mode for ysyxSoC flash images. See [cachesim](../npc/cachesim/README.md) for trace
+generation, cache design-space exploration, and performance DiffTest.
+
 NEMU(NJU Emulator) is a simple but complete full-system emulator designed for teaching purpose.
 Currently it supports x86, mips32, riscv32 and riscv64.
 To build programs run above NEMU, refer to the [AM project](https://github.com/NJU-ProjectN/abstract-machine).

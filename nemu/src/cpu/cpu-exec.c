@@ -14,6 +14,7 @@
 ***************************************************************************************/
 
 #include <cpu/cpu.h>
+#include <pc_trace.h>
 #include "../isa/riscv32/local-include/reg.h"
 #include <cpu/decode.h>
 #include <cpu/difftest.h>
@@ -57,6 +58,7 @@ static void exec_once(Decode *s, vaddr_t pc) {
   s->pc = pc;
   s->snpc = pc;
   isa_exec_once(s);
+  pc_trace_write(s->pc);  // Includes the terminating ebreak, independent of CONFIG_ITRACE.
   cpu.pc = s->dnpc;
 #ifdef CONFIG_ITRACE
   char *p = s->logbuf;
@@ -189,6 +191,7 @@ void cpu_exec(uint64_t n) {
   uint64_t timer_start = get_time();
 
   execute(n);
+  pc_trace_flush();
 
   uint64_t timer_end = get_time();
   g_timer += timer_end - timer_start;

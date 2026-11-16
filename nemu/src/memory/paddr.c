@@ -26,7 +26,10 @@ static uint8_t pmem[CONFIG_MSIZE] PG_ALIGN = {};
 #define CONFIG_MTRACE_COND(addr) (1)
 #define CONFIG_DTRACE_COND(addr) (1)
 
-uint8_t* guest_to_host(paddr_t paddr) { return pmem + paddr - CONFIG_MBASE; }
+uint8_t* guest_to_host(paddr_t paddr) {
+  IFNDEF(CONFIG_TARGET_AM, if (nemu_soc_mode) return soc_guest_to_host(paddr, 1));
+  return pmem + paddr - CONFIG_MBASE;
+}
 paddr_t host_to_guest(uint8_t *haddr) { return haddr - pmem + CONFIG_MBASE; }
 
 static word_t pmem_read(paddr_t addr, int len) {
@@ -44,6 +47,7 @@ static void out_of_bound(paddr_t addr) {
 }
 
 void init_mem() {
+  IFNDEF(CONFIG_TARGET_AM, if (nemu_soc_mode) { soc_init(); return; });
 #if   defined(CONFIG_PMEM_MALLOC)
   pmem = malloc(CONFIG_MSIZE);
   assert(pmem);
@@ -54,6 +58,7 @@ void init_mem() {
 }
 
 word_t paddr_read(paddr_t addr, int len) {
+  IFNDEF(CONFIG_TARGET_AM, if (nemu_soc_mode) return soc_read(addr, len));
   if (likely(in_pmem(addr))) {
     word_t ret = pmem_read(addr, len);
     IFDEF(CONFIG_MTRACE, if (CONFIG_MTRACE_COND(addr))
@@ -73,6 +78,7 @@ word_t paddr_read(paddr_t addr, int len) {
 }
 
 void paddr_write(paddr_t addr, int len, word_t data) {
+  IFNDEF(CONFIG_TARGET_AM, if (nemu_soc_mode) { soc_write(addr, len, data); return; });
   if (likely(in_pmem(addr))) { 
     IFDEF(CONFIG_MTRACE, if (CONFIG_MTRACE_COND(addr))
     { Trace("Memory", ANSI_FG_CYAN, "mtrace_write addr: ["FMT_PADDR"] <= "FMT_WORD, addr, data); });

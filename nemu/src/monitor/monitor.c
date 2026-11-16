@@ -15,6 +15,7 @@
 
 #include <isa.h>
 #include <memory/paddr.h>
+#include <pc_trace.h>
 
 void init_rand();
 void init_log(const char *log_file);
@@ -44,6 +45,7 @@ static char *log_file = NULL;
 static char *diff_so_file = NULL;
 static char *img_file = NULL;
 static char *elf_file = NULL;
+static char *pc_trace_file = NULL;
 static int difftest_port = 1234;
 
 static long load_img() {
@@ -57,6 +59,9 @@ static long load_img() {
 
   fseek(fp, 0, SEEK_END);
   long size = ftell(fp);
+  Assert(size > 0, "empty or unreadable image '%s'", img_file);
+  if (nemu_soc_mode) soc_guest_to_host(RESET_VECTOR, (size_t)size);
+  else Assert((uint64_t)CONFIG_PC_RESET_OFFSET + size <= CONFIG_MSIZE, "image exceeds PMEM");
 
   Log("The image is %s, size = %ld", img_file, size);
 
@@ -82,6 +87,8 @@ static int parse_args(int argc, char *argv[]) {
     {"port"     , required_argument, NULL, 'p'},
     {"help"     , no_argument      , NULL, 'h'},
     {"elf"      , required_argument, NULL, 'e' },
+    {"soc"      , no_argument      , NULL, 's' },
+    {"pc-trace" , required_argument, NULL, 't' },
     {0          , 0                , NULL,  0 },
   };
   int o;
@@ -92,7 +99,9 @@ static int parse_args(int argc, char *argv[]) {
       case 'l': log_file = optarg; break;
       case 'd': diff_so_file = optarg; break;
       case 'e': elf_file = optarg; break;
-      case 1: img_file = optarg; return 0;
+      case 's': nemu_soc_mode = true; break;
+      case 't': pc_trace_file = optarg; break;
+      case 1: Assert(!img_file, "only one image is accepted"); img_file = optarg; break;
       default:
         printf("Usage: %s [OPTION...] IMAGE [args]\n\n", argv[0]);
         printf("\t-b,--batch              run with batch mode\n");
@@ -100,6 +109,8 @@ static int parse_args(int argc, char *argv[]) {
         printf("\t-d,--diff=REF_SO        run DiffTest with reference REF_SO\n");
         printf("\t-p,--port=PORT          run DiffTest with port PORT\n");
         printf("\t-e,--elf=ELF_FILE       load ELF_FILE as program\n");
+        printf("\t--soc                  run a ysyxSoC flash .bin at 0x30000000\n");
+        printf("\t--pc-trace=FILE        stream all executed PCs (hex), including ebreak\n");
         printf("\n");
         exit(0);
     }
@@ -112,6 +123,12 @@ void init_monitor(int argc, char *argv[]) {
 
   /* Parse arguments. */
   parse_args(argc, argv);
+  if (nemu_soc_mode) {
+    Assert(ISDEF(CONFIG_ISA_riscv) && !ISDEF(CONFIG_RV64), "--soc requires RV32 NEMU");
+    Assert(img_file, "--soc requires a flash image");
+    Assert(!diff_so_file, "--soc trace mode does not support an external DiffTest REF");
+  }
+  Assert(!pc_trace_file || !img_file || strcmp(pc_trace_file, img_file), "PC trace must not overwrite image");
 
   /* Set random seed. */
   init_rand();
@@ -123,13 +140,14 @@ void init_monitor(int argc, char *argv[]) {
   init_mem();
 
   /* Initialize devices. */
-  IFDEF(CONFIG_DEVICE, init_device());
+  IFDEF(CONFIG_DEVICE, if (!nemu_soc_mode) init_device());
 
   /* Perform ISA dependent initialization. */
   init_isa();
 
   /* Load the image to memory. This will overwrite the built-in image. */
   long img_size = load_img();
+  init_pc_trace(pc_trace_file);
 
   /* Initialize differential testing. */
   init_difftest(diff_so_file, img_size, difftest_port);

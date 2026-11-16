@@ -14,6 +14,7 @@
 ***************************************************************************************/
 
 #include <common.h>
+#include <memory/soc.h>
 #include <utils.h>
 #include <device/alarm.h>
 #ifndef CONFIG_TARGET_AM
@@ -34,6 +35,7 @@ void send_key(uint8_t, bool);
 void vga_update_screen();
 
 void device_update() {
+  if (nemu_soc_mode) return;
   static uint64_t last = 0;
   uint64_t now = get_time();
   if (now - last < 1000000 / TIMER_HZ) {
