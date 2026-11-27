@@ -70,6 +70,7 @@ private:
     NPC_State npc_state{};
     SimState sim_state;
     bool finalized = false;
+    bool pending_ebreak = false;
     // difftest / 监视点 / ITRACE / 看门狗。顺序即调用顺序，装配见
     std::vector<std::unique_ptr<CommitObserver>> observers;
     std::unique_ptr<IDut> dut;
@@ -115,6 +116,7 @@ public:
     bool get_fire() const { return snap.fire; }
     bool in_reset() const { return snap.in_reset; }
     void sample_now() { dut->sample(snap); }
+    void handle_ebreak();       // DPI 只记录停机，完整一拍结束后再报告
     word_t get_gpr(int idx) const;      // 边沿后读寄存器堆（内部调 IDut::sample_regs）
     word_t get_gpr(const char *name) const;
 

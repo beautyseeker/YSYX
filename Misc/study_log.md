@@ -1738,12 +1738,12 @@ perf_item格式如上要求所示
 
 为npc平台实现缺失的外设
 
-统计Icache的平均访存时间AMAT
+~~统计Icache的平均访存时间AMAT~~
 
 优化cache设计，提升其命中率
 
 
-设计cachesim仿真器，优化Cache miss代价
+~~设计cachesim仿真器，优化Cache miss代价~~
 
 
 让SDRAM支持AXI突发传输
@@ -1893,9 +1893,18 @@ REF模型也不需要关心输出信号的乱序交织，Scoreboard会专门处�
 组相连则是两者的折中也是最广泛灵活的设计方式，  
 空间局部性好的程序倾向于更大的Cache line更少的Cache块，相反空间局部性不好的程序就倾向于更小的Cache line更多的Cache块  
 Cache的设计效果不但取决于内部的关联度、还取决于负载程序本身的大小以及代码数据的时空关联性，模块之间互联网络的带宽延迟特性  
-AMAT平均访存时间，是基于假设命中率和缺失代价计算出的“单次访存平均开销”的理论期望；TMT总缺失时间，是Cache在真实具体的程序负载下实际产生的缺失总开销。
+AMAT平均访存时间，是单次访存命中缺失的综合代价，是“单次访存平均开销”的理论期望,它是架构定下来后就具备的固有属性；  
+TMT总缺失时间，是Cache设计在真实具体的程序负载下实际产生缺失累计的总开销。
 
 # 11/8
-cachesim本质是用软件快速模拟cache的命中缺失，它既不关心取指内容，也不需要执行指令，仅需要目标平台程序镜像的PC序列，在软件模拟层设置好Cache块大小、数量、关联度、替换策略，就能在软件层面快速评估cache设计的hit/miss/bypass数量。
+cachesim本质是用软件快速模拟cache的命中缺失替换行为，它既不关心取指内容，也不需要执行指令。仅需要目标平台程序镜像的PC序列，并在软件模拟层设置好Cache块大小、数量、关联度、替换策略，就能在软件层面快速评估cache设计的hit/miss/bypass指标。
 
-关于这段cachesim的使用，我是否可以理解为用编译好的nemu模拟器程序，以--soc模式来执行hello程序的SoC镜像，然后输出pc序列到hello.pc文件，最后cachesim程序读入刚才生成的pc序列文件，最后的性能评估报告在build/hello.perf.json中，
+关于cachesim的使用，我是否可以理解为用编译好的nemu模拟器程序，以--soc模式来执行hello程序的SoC镜像，然后输出pc序列到hello.pc文件，最后cachesim程序读入刚才生成的pc序列文件，最后的性能评估报告在build/hello.perf.json中，
+
+# 11/18
+Cache的性能difftest的思想是，用cachesim软件模拟的hit/miss/bypass数据作为REF,SoC RTL的hit/miss/bypass性能计数器作为dut,检查两者的数据是否一致存在偏差，以用来验证Cache设计的正确性
+
+由于Icache的回填单位是cache line size, 程序跨cache line取指时会有性能损失，找出程序的热循环代码段，链接阶段将其强制设置为cache line size对齐的地址，减少程序空洞跨越多余的cache line。是一种针对特定程序负载和特定平台架构的性能优化方法
+
+# 11/27
+perf_record.tsv的统计数据来源分别是：综合频率面积来自于`simenv/perf_runs/*/synthesis/`,其他性能指标来源于性能计数器产生的json文件`simenv/perf_runs/*/report.perf.json`,脚本`npc/scripts/perf.py`专门从这些数据文件中提取性能指标并追加生成tsv记录文件

@@ -105,6 +105,22 @@ class CacheTests(unittest.TestCase):
             dut.write_text(json.dumps(data))
             self.assertEqual(compare(), 1)
 
+    def test_three_dimensional_dse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace, out = Path(tmp) / "trace.pc", Path(tmp) / "out"
+            trace.write_text("30000000\n30000004\n30000000\n")
+            p = subprocess.run(["python3", str(HERE / "dse.py"), "--trace", str(trace),
+                                "--cache-lines", "2,4", "--cache-sizes", "4,8",
+                                "--ways", "1,2", "--penalty", "4:10",
+                                "--output-dir", str(out)], text=True, capture_output=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            data = json.loads((out / "dse.json").read_text())
+            self.assertEqual(len(data["results"]), 8)
+            self.assertEqual(data["metadata"]["accesses"], 3)
+            self.assertIsNotNone(data["results"][0]["estimated_tmt_cycles"])
+            self.assertIsNone(data["results"][-1]["estimated_tmt_cycles"])
+            self.assertIn("| cache_lines | cache_size (B) | ways |", (out / "dse.md").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

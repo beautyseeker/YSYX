@@ -1,0 +1,4 @@
+time	ipc	synth_fmax_mhz	synth_area_um2	cycles	ic_hit_rate_pct	ic_amat_cycles	ic_tmt_cycles	ic_bypass	retired_instructions	program	config	dirty	commit	artifacts	notes
+2026-11-27T16:13+08:00	0.024330	481.616	55148.520	24860972	85.14	7.91	2596028	76664	604872	microbench-test	soc-microbench-test-v1	1	4fa3dd9f9246eae2efa331bffc98c77ecda5e260	perf_runs/20261127-161324-444896	
+2026-11-27T16:17+08:00	0.024330	481.616	55148.520	24860972	85.14	7.91	2596028	76664	604872	microbench-test	soc-microbench-test-v1	1	4fa3dd9f9246eae2efa331bffc98c77ecda5e260	perf_runs/20261127-161744-581443	
+2026-11-27T16:37+08:00	0.024330	352.343	55071.800	24860972	85.14	7.91	2596028	76664	604872	microbench-test	soc-microbench-test-v1	1	4fa3dd9f9246eae2efa331bffc98c77ecda5e260	perf_runs/20261127-163738-087992	

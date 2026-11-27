@@ -95,7 +95,7 @@ module ysyx_26020061 #(
     logic        icache_resp_ready;
     logic [31:0] icache_resp_inst;
 
-    logic rst_n;
+    logic rst_n /* verilator public_flat_rd */;
     assign rst_n = ~reset;
 
     // 未使用的 slave：输出拉 0；输入悬空（由端口列表接收但不使用）
@@ -165,7 +165,7 @@ module ysyx_26020061 #(
 
     assign fire = ifu_valid && idu_ready;
 
-    Icache #(.SIZE(4), .LINES(32), .XLEN(DATA_WIDTH)) icache (
+    Icache #(.SIZE(4), .LINES(64), .XLEN(DATA_WIDTH)) icache (
         .clk(clock), .rst_n(rst_n),
         .addr_valid(icache_req_valid),
         .addr(icache_req_addr),

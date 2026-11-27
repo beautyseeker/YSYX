@@ -15,7 +15,10 @@ test: build/cachesim
 integration: test
 	python3 tests_soc.py
 
+dse: build/cachesim
+	python3 dse.py
+
 clean:
 	rm -rf build
 
-.PHONY: all test integration clean
+.PHONY: all test integration dse clean

@@ -99,7 +99,8 @@ public:
         s.next_pc  = DUT_TOP_SIG(top_->rootp, PC_next);
         s.inst     = DUT_TOP_SIG(top_->rootp, instruction);
         s.fire     = DUT_TOP_SIG(top_->rootp, fire);
-        s.in_reset = top_->reset != 0;
+        // SoC 顶层与 CPU 之间有复位同步链，必须采 CPU 实际收到的复位。
+        s.in_reset = !DUT_TOP_SIG(top_->rootp, rst_n);
     }
 
     void sample_regs(CoreSnapshot &s) override {
@@ -130,7 +131,8 @@ public:
         top_->externalPins_ps2_data = pins.ps2_data;
         top_->externalPins_uart_rx  = pins.uart_rx;
         top_->reset = 0;
-        tick(hold);
+        // 与 npc 相同：释放复位后只求值，首个非复位沿交给引擎统计。
+        top_->eval();
     }
 
     // ---- 镜像装载 ----
@@ -147,7 +149,8 @@ public:
     // 层次化路径只允许出现在本文件；perf_flat 是 RTL 的"扁平数值 ABI"（含 2 字自描述头）
     size_t perf_count() const override {
 #if SIM_PERF
-        return DUT_TOP_SIG(top_->rootp, perf_flat).size();
+        const auto &a = DUT_TOP_SIG(top_->rootp, perf_flat);
+        return sizeof(a) / sizeof(a[0]);  // 兼容 Verilator 5.020 的 VlUnpacked
 #else
         return 0;   // PERF=0 的构建里 RTL 没有 perf_flat：报告安静降级
 #endif
@@ -156,7 +159,7 @@ public:
     void read_perf(uint64_t *out) const override {
 #if SIM_PERF
         auto &a = DUT_TOP_SIG(top_->rootp, perf_flat);
-        for (size_t i = 0; i < a.size(); ++i) {
+        for (size_t i = 0; i < perf_count(); ++i) {
             out[i] = static_cast<uint64_t>(a[i]);
         }
 #else

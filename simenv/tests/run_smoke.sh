@@ -176,6 +176,13 @@ err = []
 for k in ("abi", "isa", "platform", "program", "totals", "counters", "instruction_mix", "derived", "checks"):
     if k not in a:
         err.append("缺键 " + k)
+for report in (a, b):
+    measurement = report.get("measurement", {})
+    if (measurement.get("schema") != 1
+            or measurement.get("window") != "reset_release_to_exit"
+            or measurement.get("cycles") != report["totals"]["cycles"]
+            or measurement.get("retired_instructions") != report["totals"]["insts"]):
+        err.append("引擎与 RTL 的统计窗口 / 计数不一致")
 if a.get("abi") != 3:
     err.append("abi 不是 3")
 if "ic_tmt" not in a["derived"] or "ic_tmt_per_kinst" not in a["derived"]:
@@ -188,7 +195,7 @@ s = b.get("series")
 if not s or len(s) < 2:
     err.append("PERF_SNAP=250 的 series 少于 2 个窗口")
 else:
-    if s[-1]["cycle"] <= s[-2]["cycle"]:
+    if s[0]["cycle"] <= 0 or any(y["cycle"] <= x["cycle"] for x, y in zip(s, s[1:])):
         err.append("series 的 cycle 未递增")
     if ("counters" in s[-1] or "IFU" not in s[-1] or "hist_fetch_b1" not in s[-1]["IFU"]
             or "LSU" not in s[-1] or "IC" not in s[-1] or "hist_axi_b1" not in s[-1]["IC"]):

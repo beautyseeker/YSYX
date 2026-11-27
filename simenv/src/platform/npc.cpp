@@ -39,7 +39,7 @@ public:
         s.next_pc  = DUT_TOP_SIG(top_->rootp, PC_next);
         s.inst     = DUT_TOP_SIG(top_->rootp, instruction);
         s.fire     = DUT_TOP_SIG(top_->rootp, fire);
-        s.in_reset = top_->reset != 0;
+        s.in_reset = !DUT_TOP_SIG(top_->rootp, rst_n);
     }
 
     void sample_regs(CoreSnapshot &s) override {
@@ -66,7 +66,8 @@ public:
         top_->reset = 1;
         tick(hold);
         top_->reset = 0;
-        tick(hold);
+        // 不在引擎开始记账之前偷偷执行指令；首个非复位沿由 step() 推进。
+        top_->eval();
     }
 
     // ---- 镜像装载 ----
@@ -96,7 +97,8 @@ public:
     // 层次化路径只允许出现在本文件；perf_flat 是 RTL 的"扁平数值 ABI"（含 2 字自描述头）
     size_t perf_count() const override {
 #if SIM_PERF
-        return DUT_TOP_SIG(top_->rootp, perf_flat).size();
+        const auto &a = DUT_TOP_SIG(top_->rootp, perf_flat);
+        return sizeof(a) / sizeof(a[0]);  // VlUnpacked 在 Verilator 5.020 尚无 size()
 #else
         return 0;   // PERF=0 的构建里 RTL 没有 perf_flat：报告安静降级
 #endif
@@ -105,7 +107,7 @@ public:
     void read_perf(uint64_t *out) const override {
 #if SIM_PERF
         auto &a = DUT_TOP_SIG(top_->rootp, perf_flat);
-        for (size_t i = 0; i < a.size(); ++i) {
+        for (size_t i = 0; i < perf_count(); ++i) {
             out[i] = static_cast<uint64_t>(a[i]);
         }
 #else

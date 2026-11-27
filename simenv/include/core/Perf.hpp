@@ -106,7 +106,7 @@ public:
     bool enabled() const { return count_ != 0; }
 
     // 提交级派生（P1.3）：由 PerfObserver 在退休拍喂（每条退休指令一次）。
-    // 口径与 RTL 不同（引擎复位后起算，见 §3.4），所以只并列展示、不参与等号校验。
+    // 与 RTL 使用相同的 CPU 复位释放窗口；make perf 会交叉核对两侧计数。
     void on_commit(uint64_t cycle_nr, uint32_t inst, uint32_t pc, uint32_t pc_next);
     // ROI 快照（P2.1）：由 PerfObserver 每 PERF_SNAP 个周期喂一次
     void on_cycle(uint64_t cycle_nr);
@@ -149,6 +149,7 @@ private:
     bool   checks_ok_ = true;
     int    detail_    = 1;
     uint64_t snap_interval_ = 0;
+    u64 engine_cycles_ = 0;   // 从复位释放到报告，与 on_commit 使用相同的窗口
 
     // 提交级累加器（P1.3）
     u64 commit_nr_ = 0, commit_cycle_sum_ = 0;

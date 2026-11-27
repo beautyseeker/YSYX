@@ -157,6 +157,7 @@ void Perf::reset() {
     commit_nr_ = commit_cycle_sum_ = 0;
     first_commit_cycle_ = last_commit_cycle_ = 0;
     flow_break_nr_ = 0;
+    engine_cycles_ = 0;
 }
 
 void Perf::capture() {
@@ -173,8 +174,7 @@ void Perf::capture() {
     run_checks();   // 采一次 → 文本/JSON/退出码共用同一份判定（§5.2）
 }
 
-// P1.3：提交级派生。cycle_nr 是**引擎**口径（复位后起算），与 RTL 的 perf_cycle 差 15 拍（§3.4），
-// 所以这里只累计"并列展示"的量，不参与任何等号校验。
+// 提交级派生：cycle_nr 与 RTL 都从 CPU 实际复位释放开始计数。
 void Perf::on_commit(uint64_t cycle_nr, uint32_t inst, uint32_t pc, uint32_t pc_next) {
     if (commit_nr_ == 0) {
         first_commit_cycle_ = cycle_nr;
@@ -190,7 +190,8 @@ void Perf::on_commit(uint64_t cycle_nr, uint32_t inst, uint32_t pc, uint32_t pc_
 
 // P2.1：ROI 快照。窗口口径 = 相对上一个快照的增量（JSON 的 "series" 里逐窗给；见 §6.2 的 series）。
 void Perf::on_cycle(uint64_t cycle_nr) {
-    if (count_ == 0 || snap_interval_ == 0 || cycle_nr % snap_interval_ != 0) {
+    engine_cycles_ = cycle_nr;
+    if (count_ == 0 || cycle_nr == 0 || snap_interval_ == 0 || cycle_nr % snap_interval_ != 0) {
         return;
     }
     Roi s;
@@ -270,7 +271,7 @@ void Perf::print_hist(FILE *fp, const char *label, int base, const View &v) cons
     }
 }
 
-// 引擎口径的提交级派生（P1.3）：与 RTL 计数器口径不同（引擎复位后起算，见 §3.4），只并列展示。
+// 提交级派生，保留独立采集值供 RTL/引擎交叉核对。
 void Perf::print_engine(FILE *fp) const {
     const u64 rtl_insts = raw_[perfx::IFU_BASE + perfx::IFU_FIRE];
     const long long diff = (long long)commit_nr_ - (long long)rtl_insts;
@@ -472,7 +473,7 @@ void Perf::run_checks() {
     ck("IFU HOLD stall == LSU busy cycles", ifu(perfx::IFU_HOLD_STALL),
        (lsu(perfx::LSU_LOAD_CYC) - lsu(perfx::LSU_LOAD_CNT)) +
        (lsu(perfx::LSU_STORE_CYC) - lsu(perfx::LSU_STORE_CNT)));
-    // tail 必须用 RTL 自己的 gap（引擎拍数与 RTL 绝对值差 15 拍，见 §3.4）
+    // tail 使用 RTL 自己的 gap，与按类累计的周期分解相加。
     ck("sum(class cycles) + tail == cycles", sum_cycle + top(perfx::TOP_GAP), cycles);
     ck("IFU fetch histogram == IFU fetch", hist_ifu, ifu(perfx::IFU_FETCH));      // v2 追加
     ck("LSU load histogram == LSU loads", hist_lsu, lsu(perfx::LSU_LOAD_CNT));    // v2 追加
@@ -534,6 +535,10 @@ void Perf::dump_json(FILE *fp, const char *program) const {
     fprintf(fp, "  \"isa\": \"%s\",\n", str(ISA));
     fprintf(fp, "  \"platform\": \"%s\",\n", str(PLATFORM));
     fprintf(fp, "  \"program\": \"%s\",\n", program);
+    // 新增字段，不改变旧 totals 的定义。make perf 只接受两侧精确对齐的记录。
+    fprintf(fp, "  \"measurement\": { \"schema\": 1, \"window\": \"reset_release_to_exit\","
+                " \"cycles\": %llu, \"retired_instructions\": %llu, \"ipc\": %.9f },\n",
+            engine_cycles_, commit_nr_, ratio(commit_nr_, engine_cycles_));
     fprintf(fp, "  \"totals\": { \"cycles\": %llu, \"insts\": %llu, \"ipc\": %.4f, \"cpi\": %.2f },\n",
             cycles, insts, ratio(insts, cycles), ratio(cycles, insts));
 
@@ -576,7 +581,7 @@ void Perf::dump_json(FILE *fp, const char *program) const {
             ratio(all[perfx::LSU_BASE + perfx::LSU_LOAD_CYC], all[perfx::LSU_BASE + perfx::LSU_LOAD_CNT]));
     fprintf(fp, "    \"avg_store_latency\": %.2f,\n",
             ratio(all[perfx::LSU_BASE + perfx::LSU_STORE_CYC], all[perfx::LSU_BASE + perfx::LSU_STORE_CNT]));
-    // 引擎口径（P1.3）：与 RTL 计数器不同源，只并列给数，标注清楚免得被当成同一口径（§3.4）
+    // 引擎独立采集结果，窗口与 RTL 一致。
     fprintf(fp, "    \"engine\": { \"commits\": %llu, \"rtl_fire\": %llu, \"first_cycle\": %llu,"
                 " \"last_cycle\": %llu, \"avg_gap\": %.2f, \"non_sequential\": %llu }\n",
             commit_nr_, insts, first_commit_cycle_, last_commit_cycle_,

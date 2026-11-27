@@ -142,10 +142,15 @@ static void hook_fatal_trap(void *ctx, paddr_t addr, paddr_t mapped_addr) {
 
 static void hook_ebreak_exit(void *ctx) {
     auto sim = static_cast<Simlator*>(ctx);
-    // ebreak：a0(x10) 是退出码（沿用 S2 前 handle_sys_brk 的语义）
-    sim->sample_now();   // 同上：译码组合逻辑里被调，快照要现采一次
-    print_trap_state(sim, (int)sim->get_gpr(10));
-    sim->set_state(SimState::END);
+    sim->handle_ebreak();
+}
+
+void Simlator::handle_ebreak() {
+    // DPI 发生在 eval 中途。此时读 perf_flat/调用 final 会漏掉当前沿的 NBA 更新。
+    sample_now();
+    npc_state.halt_ret = get_gpr(10);
+    pending_ebreak = true;
+    sim_state = END;
 }
 
 Simlator::Simlator(std::unique_ptr<IDut> DUT) :
@@ -213,6 +218,10 @@ void Simlator::execute(uint64_t n) {
         step();  // 采样 → 推进时钟 → 通知观察者
     }
     sim_in_execute = 0;
+    if (pending_ebreak) {
+        pending_ebreak = false;
+        print_trap_state(this, (int)npc_state.halt_ret);
+    }
     if (sim_signal) {
         perf_report();
         printf("\nSimulation interrupted by signal %d at PC=0x%08x after [%lu] inst [%lu] cycles\n",
@@ -227,7 +236,9 @@ void Simlator::step() {
     const bool retire = !snap_commit.in_reset && snap_commit.fire;
 
     clock_tick(1);              // 沿：clk 翻转 + 每拍副动作 + 波形 dump
-    statistic.cycle_nr++;
+    if (!snap_commit.in_reset) {
+        statistic.cycle_nr++;
+    }
     if (retire) {
         statistic.inst_nr++;
     }
@@ -267,6 +278,7 @@ void Simlator::report_diagnostics() {
 extern uint64_t get_time_internal();
 bool Simlator::reset() {
     sim_state = RUNNING;
+    pending_ebreak = false;
     // 复位时序（保持拍数 + 引脚默认值）由适配器实现：两个平台的顶层都是 clock + 高有效 reset
     dut->reset_sequence();
     statistic.reset();

@@ -17,6 +17,7 @@
 | [docs/refactor-history.md](docs/refactor-history.md) | 重构档案：症状取证、S0–S4 逐阶段验收证据、对拍脚本的坑（历史资料，非入门） |
 | [docs/Trace_guide.md](docs/Trace_guide.md) | **Trace 使用说明（唯一权威）**：I/M/D/E/F 记录格式、mmap 环形落盘与命名、参数总表、设备表、波形分片、边界与坑（旧 `Trace_design.md` 已缩成指针页） |
 | [docs/Perf_design.md](docs/Perf_design.md) | Perf 设计（**P0/P1/P2 已落地**）：采集留 RTL / 派生·报告·校验进 C++ 的分层、`perf_flat` 扁平 ABI（v2 含延迟直方图）、`Perf` 类与描述符表、报告/JSON/ROI/退出码契约、实施顺序 P0–P2 与验收判据 |
+| [docs/Perf_record.md](docs/Perf_record.md) | `make -C npc perf`：固定基准、性能记录表和统计口径 |
 
 ## 目录结构
 

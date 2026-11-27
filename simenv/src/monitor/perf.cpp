@@ -17,7 +17,7 @@ public:
         cpu.get_perf().on_cycle(cpu.get_statistic().cycle_nr);
     }
 
-    // 提交级派生（P1.3）：每条退休指令一次。口径与 RTL 计数器不同源（§3.4），只并列展示
+    // 提交级派生：每条退休指令一次，使用与 RTL 相同的 CPU 复位释放窗口。
     void on_commit(const CoreSnapshot &before) override {
         cpu.get_perf().on_commit(cpu.get_statistic().cycle_nr, before.inst, before.pc, before.next_pc);
     }

@@ -20,7 +20,7 @@ struct CoreSnapshot {
     vaddr_t  next_pc  = 0;      // RTL: PC_next     —— 今天 get_pc_next()
     uint32_t inst     = 0;      // RTL: instruction —— 今天 get_inst()
     bool     fire     = false;  // RTL: fire，提交沿之前为高 —— 今天 get_fire()
-    bool     in_reset = false;  // 引擎驱动的 reset 引脚电平 —— 今天 in_reset()
+    bool     in_reset = false;  // CPU 实际复位状态（SoC 含顶层引脚之后的同步链）
     word_t   gpr[kNrGpr] = {};  // 寄存器堆：边沿后由 sample_regs() 填
 };
 
@@ -50,7 +50,7 @@ public:
     virtual void tick(uint64_t n) = 0;
 
     // ---- 复位时序 ----
-    // 拉高 reset → hold 拍 → 驱动 pins → 拉低 reset → hold 拍（对应 NPC.cpp:253-265）
+    // 拉高 reset → hold 拍 → 驱动 pins → 拉低 reset 并求值；执行交给引擎逐拍记账
     virtual void reset_sequence(const ResetPins &pins = ResetPins(),
                                 uint64_t hold = kResetHoldCycles) = 0;
 

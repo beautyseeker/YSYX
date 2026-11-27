@@ -33,6 +33,70 @@ trace 为每行一个十六进制 RV32 PC，可有 `0x` 前缀、空行和 `#` �
 输出的 `inst_cnt = hit_cnt + miss_cnt + bypass_cnt`，缺失率分母为 `hit_cnt + miss_cnt`。
 加 `--json` 输出机器可读结果。空 trace 的计数和缺失率均为 0。
 
+## 三维设计空间扫描
+
+`dse.py` 同时扫描 RTL 参数 `LINES`、`SIZE`、`WAYS`。输出中使用更明确的名字：
+
+| 输出列 | RTL 参数 | 含义 |
+| --- | --- | --- |
+| `cache_lines` | `LINES` | Cache 总行数 |
+| `cache_size` | `SIZE` | 每行字节数（块大小），不是总容量 |
+| `ways` | `WAYS` | 相联度 |
+| `capacity` | — | `cache_lines × cache_size`，仅数据容量 |
+
+直接运行会构建 `microbench-riscv32e-SoC.bin`、写入 `mainargs=test`，用 NEMU SoC 模式生成 PC 序列，然后默认扫描 `cache_lines=8,16,32,64`、`cache_size=4,8,16,32`、`ways=1,2,4,8`：
+
+```sh
+make -C npc/cachesim dse
+```
+
+结果位于 `npc/cachesim/build/microbench-test/`：
+
+- `dse.md`：每组行数/块大小下的最佳 ways 摘要，以及全部组合表；
+- `dse.csv`：便于导入表格或绘图；
+- `dse.json`：包含配置、原始计数和标定信息；
+- `microbench-test.pc`、`nemu.log`：输入 trace 和基准运行日志。
+
+重复扫描时可跳过构建和 NEMU 执行：
+
+```sh
+python3 npc/cachesim/dse.py --reuse-trace
+```
+
+自定义范围或输入 trace：
+
+```sh
+python3 npc/cachesim/dse.py \
+  --cache-lines 16,32,64,128 \
+  --cache-sizes 4,8,16,32 \
+  --ways 1,2,4,8,16
+
+python3 npc/cachesim/dse.py --trace path/to/program.pc --output-dir path/to/result
+```
+
+脚本自动跳过 `ways > cache_lines`、不能整除或组数不是 2 的幂的组合。默认替换策略为与 RTL 一致的 RR，可缓存范围与 `Icache.sv` 一致。
+
+TMT 需要按块大小标定。可以传入多个实测代价，或从当前 4 字节 RTL 性能报告读取：
+
+```sh
+python3 npc/cachesim/dse.py --reuse-trace \
+  --perf-json npc/cachesim/build/microbench-test/baseline.perf.json \
+  --penalty 8:40.0 --penalty 16:55.0 --penalty 32:80.0
+```
+
+当前 RTL 只正确支持 `SIZE=4` 的单拍回填。因此 8/16/32 字节行的命中和缺失是 cachesim 的功能模型预测；在 RTL 实现整块回填并分别测得缺失代价之前，表中对应 TMT 保持 `—`。不要把 4 字节的平均代价套到其他块大小。
+
+2026-11-16 的默认 `microbench test` trace 共 604,163 次取指。完整 64 组合结果见生成的 `dse.md`。4 字节块的摘要如下，TMT 使用当前 RTL microbench 基线测得的 `4,693,952 / 147,531 = 31.8167` 周期：
+
+| cache_lines | cache_size (B) | best ways | 命中 | 缺失 | 缺失率 | 估计 TMT |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 4 | 1 | 210041 | 317706 | 60.200% | 10108362 |
+| 16 | 4 | 1 | 284643 | 243104 | 46.064% | 7734771 |
+| 32 | 4 | 2 | 389903 | 137844 | 26.119% | 4385743 |
+| 64 | 4 | 8 | 477584 | 50163 | 9.505% | 1596022 |
+
+NEMU 和 RTL 的 microbench PC 流在基准主体结束后、输出阶段首次分叉，最终访问数分别为 604,163 和 605,555；这是设备时序不同造成的正常差异。扫描使用 NEMU trace，RTL 报告只提供平均缺失代价，所以 TMT 是趋势估计，候选参数仍需落实到 RTL 后验证。
+
 ## 用 NEMU 导出 SoC 程序的完整 PC 流
 
 项目将讲义中的 `riscv32e-ysyxsoc` 称为 `riscv32e-SoC`。使用同一份 Flash `.bin`，保留启动搬运程序，不要换成 NEMU 架构重编译后的镜像：
